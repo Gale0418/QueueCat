@@ -100,6 +100,7 @@ let manager;
 let fixtureServer;
 let releaseSecondImage = false;
 let secondImageGateReached = false;
+let zerochanDownloadSummary;
 let secondImageGateResolve;
 const secondImageGate = new Promise(
   (resolve) => (secondImageGateResolve = resolve),
@@ -644,6 +645,87 @@ try {
   );
 
   await record(
+    "Zerochan lane completes its ZIP while Hitomi remains held at the second-image gate",
+    async () => {
+      const findZerochan = (current) =>
+        current.items.find((item) => item.gallery?.id === zerochanId);
+      const heldBeforeAdd = activeGallery(await state());
+      assert.ok(heldBeforeAdd);
+      assert.equal(heldBeforeAdd.status, "preparing");
+      assert.equal(heldBeforeAdd.gallery.archive?.staged, 1);
+      assert.equal(heldBeforeAdd.downloadId, undefined);
+      assert.equal(releaseSecondImage, false);
+
+      await manager.goto(`${extensionOrigin}/manager.html#add`);
+      await manager.locator("#url-input").fill(`https://www.zerochan.net/${zerochanId}`);
+      await manager.locator("#confirm-add").click();
+      const added = await eventually(async () => {
+        const item = findZerochan(await state());
+        assert.ok(item);
+        assert.equal(item.gallery.output, "zip");
+        return item;
+      }, "add Zerochan while Hitomi is held at the image gate");
+
+      const concurrent = await eventually(async () => {
+        const current = await state();
+        const hitomi = activeGallery(current);
+        const zerochan = findZerochan(current);
+        assert.ok(hitomi && zerochan);
+        assert.equal(hitomi.status, "preparing");
+        assert.equal(hitomi.gallery.archive?.staged, 1);
+        assert.equal(hitomi.downloadId, undefined);
+        assert.equal(current.activeIds?.hitomi, hitomi.id);
+        assert.equal(releaseSecondImage, false);
+        if (zerochan.status === "failed" || zerochan.status === "blocked") {
+          throw Object.assign(new Error(zerochan.reason), { fatalCheck: true });
+        }
+        assert.equal(zerochan.status, "complete");
+        return { current, hitomi, zerochan };
+      }, "finish Zerochan ZIP while Hitomi remains gate-held", 60_000);
+
+      const downloadId = concurrent.zerochan.gallery.lastDownloadId;
+      assert.ok(Number.isInteger(downloadId));
+      const [download] = await manager.evaluate(
+        (id) => chrome.downloads.search({ id }),
+        downloadId,
+      );
+      assert.equal(download.state, "complete");
+      assert.ok(path.resolve(download.filename).startsWith(path.resolve(downloadsDir) + path.sep));
+      const archiveBytes = await fs.readFile(download.filename);
+      const reader = new ZipReader(new BlobReader(new Blob([archiveBytes])));
+      let entries;
+      try {
+        entries = await reader.getEntries();
+        assert.equal(entries.length, 1);
+        assert.match(entries[0].filename, /^0001.*\.jpg$/);
+        const saved = await entries[0].getData(new BlobWriter());
+        assert.deepEqual(Buffer.from(await saved.arrayBuffer()), fixtureJpeg);
+      } finally {
+        await reader.close();
+      }
+      zerochanDownloadSummary = {
+        id: download.id,
+        filename: path.relative(downloadsDir, download.filename).split(path.sep).join("/"),
+        state: download.state,
+        bytes: download.fileSize,
+        entries: entries.map((entry) => entry.filename),
+        originalJpegPreserved: true,
+      };
+      await manager.goto(`${extensionOrigin}/manager.html`);
+      return {
+        zerochanStatus: concurrent.zerochan.status,
+        zerochanDownloadId: download.id,
+        entries: entries.map((entry) => entry.filename),
+        originalJpegPreserved: true,
+        hitomiStatus: concurrent.hitomi.status,
+        hitomiStaged: concurrent.hitomi.gallery.archive?.staged,
+        hitomiLaneStillActive: concurrent.current.activeIds?.hitomi === concurrent.hitomi.id,
+        gateStillClosed: !releaseSecondImage,
+      };
+    },
+  );
+
+  await record(
     "pausing during staging commits the current page but starts no later page or pack",
     async () => {
       await manager.locator('#hero-actions [data-action="pause"]').click();
@@ -678,13 +760,15 @@ try {
       const own = allDownloads.filter(
         (download) => download.byExtensionId === report.extensionId,
       );
-      assert.equal(own.length, 0);
+      assert.ok(zerochanDownloadSummary);
+      assert.deepEqual(own.map((download) => download.id), [zerochanDownloadSummary.id]);
       return {
         running: current.running,
         galleryStaged: current.items[0].gallery.archive.staged,
         galleryCompleted: current.items[0].gallery.completed,
         imageRequests: report.imageRequests.map((request) => request.hash),
         ownDownloadCount: own.length,
+        onlyZerochanHasDownloaded: true,
       };
     },
   );
@@ -710,12 +794,17 @@ try {
       const downloads = await manager.evaluate(() =>
         chrome.downloads.search({}),
       );
-      const own = downloads
-        .filter((download) => download.byExtensionId === report.extensionId)
-        .sort((a, b) => a.id - b.id);
-      assert.equal(own.length, 1);
-      assert.equal(own[0].state, "complete");
-      const zipDownload = own[0];
+      const hitomi = completeState.items.find(
+        (item) => item.gallery?.id === galleryId,
+      );
+      assert.ok(Number.isInteger(hitomi?.gallery?.lastDownloadId));
+      assert.ok(zerochanDownloadSummary);
+      const own = downloads.filter((download) => download.byExtensionId === report.extensionId);
+      const byId = (a, b) => a - b;
+      assert.deepEqual(own.map((download) => download.id).sort(byId),
+        [zerochanDownloadSummary.id, hitomi.gallery.lastDownloadId].sort(byId));
+      const zipDownload = own.find((download) => download.id === hitomi.gallery.lastDownloadId);
+      assert.equal(zipDownload.state, "complete");
       const relativePath = zipDownload.filename
         .slice(path.resolve(downloadsDir).length + 1)
         .replaceAll("\\", "/");
@@ -760,6 +849,7 @@ try {
         await reader.close();
       }
       report.downloads = [
+        ...(zerochanDownloadSummary ? [zerochanDownloadSummary] : []),
         {
           id: zipDownload.id,
           filename: relativePath,
@@ -862,44 +952,6 @@ try {
       };
     },
   );
-  await record("Zerochan URL preserves its JPEG bytes through the ZIP queue", async () => {
-    await manager.goto(`${extensionOrigin}/manager.html#add`);
-    await manager.locator("#url-input").fill(`https://www.zerochan.net/${zerochanId}`);
-    await manager.locator("#confirm-add").click();
-    const find = (current) => current.items.find((item) => item.gallery?.id === zerochanId);
-    const added = await eventually(async () => {
-      const item = find(await state());
-      assert.ok(item);
-      assert.equal(item.gallery.output, "zip");
-      return item;
-    }, "add Zerochan through manager UI");
-    if (added.status === "queued" && !(await state()).running) {
-      await manager.locator('#hero-actions [data-action="start"]').click();
-    }
-    const finished = await eventually(async () => {
-      const item = find(await state());
-      if (item.status === "failed" || item.status === "blocked") {
-        throw Object.assign(new Error(item.reason), { fatalCheck: true });
-      }
-      assert.equal(item.status, "complete");
-      return item;
-    }, "finish Zerochan archive");
-    const downloadId = finished.gallery.lastDownloadId;
-    assert.ok(Number.isInteger(downloadId));
-    const [download] = await manager.evaluate((id) => chrome.downloads.search({ id }), downloadId);
-    assert.equal(download.state, "complete");
-    const reader = new ZipReader(new BlobReader(new Blob([await fs.readFile(download.filename)])));
-    try {
-      const [entry, extra] = await reader.getEntries();
-      assert.equal(extra, undefined);
-      assert.match(entry.filename, /^0001.*\.jpg$/);
-      const saved = await entry.getData(new BlobWriter());
-      assert.deepEqual(Buffer.from(await saved.arrayBuffer()), fixtureJpeg);
-      return { entries: 1, originalJpegPreserved: true };
-    } finally {
-      await reader.close();
-    }
-  });
 } catch (error) {
   report.status = "fail";
   report.error = error?.stack || String(error);

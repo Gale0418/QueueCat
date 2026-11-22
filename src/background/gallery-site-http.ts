@@ -26,6 +26,42 @@ const METADATA_HOSTS = new Set([
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
 const TIMEOUT_MS = 20_000;
 const EH_READER_REQUEST_INTERVAL_MS = 400;
+let nextEhReaderRequest = 0;
+
+/** Share the E-Hentai HTML request schedule across fetch and reader-tab transports. */
+export async function waitForEhentaiRequestSlot(
+  signal?: AbortSignal,
+): Promise<void> {
+  while (!signal?.aborted) {
+    // Share a monotonic clock across fetch and reader-tab transports. Wall-clock
+    // adjustments must not turn a short throttle wait into a long delay.
+    const delay = Math.max(0, nextEhReaderRequest - performance.now());
+    if (delay) {
+      await new Promise<void>((resolve) => {
+        const cleanup = () => signal?.removeEventListener("abort", onAbort);
+        const finish = () => {
+          cleanup();
+          resolve();
+        };
+        const timer = setTimeout(finish, delay);
+        const onAbort = () => {
+          clearTimeout(timer);
+          finish();
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        if (signal?.aborted) onAbort();
+      });
+      // Timers may wake late together. Recheck the shared deadline so only one
+      // waiter is admitted per interval after a delayed callback.
+      continue;
+    }
+
+    const dispatchedAt = performance.now();
+    if (dispatchedAt < nextEhReaderRequest) continue;
+    nextEhReaderRequest = dispatchedAt + EH_READER_REQUEST_INTERVAL_MS;
+    return;
+  }
+}
 
 export function gallerySiteError(code: string): Error {
   return Object.assign(new Error(code), { code });
@@ -35,7 +71,6 @@ export function createGalleryHttp(
   fetcher: typeof fetch = fetch,
   readGelbooruCredentials?: () => Promise<GelbooruCredentials | undefined>,
 ): GalleryHttp {
-  let nextEhReaderRequest = 0;
   async function text(raw: string, init?: RequestInit): Promise<string> {
     const url = new URL(raw);
     if (
@@ -58,10 +93,7 @@ export function createGalleryHttp(
       ) {
         throw gallerySiteError("gallery_invalid_metadata");
       }
-      const now = performance.now();
-      const delay = Math.max(0, nextEhReaderRequest - now);
-      nextEhReaderRequest = now + delay + EH_READER_REQUEST_INTERVAL_MS;
-      if (delay) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      await waitForEhentaiRequestSlot(init?.signal ?? undefined);
       init?.signal?.throwIfAborted();
     }
     if (

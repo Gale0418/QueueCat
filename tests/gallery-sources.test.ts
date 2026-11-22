@@ -1,10 +1,16 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createGalleryHttp } from "../src/background/gallery-site-http";
+import { createEhentaiTabHttp } from "../src/background/ehentai-tab";
 import {
   parseGallerySource,
   isGalleryMediaUrl,
 } from "../src/shared/gallery-sources";
 import { previewUrls } from "../src/shared/urls";
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("gallery source URLs", () => {
   it.each([
@@ -165,5 +171,162 @@ describe("gallery metadata transport", () => {
     await expect(
       http.json("https://danbooru.donmai.us/posts/12.json"),
     ).rejects.toMatchObject({ code: "gallery_rate_limited" });
+  });
+
+  it("shares E-Hentai's 400 ms HTML request spacing with the reader-tab transport", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2100-01-01T00:00:00Z"));
+    const { createGalleryHttp: createFreshGalleryHttp } = await import(
+      "../src/background/gallery-site-http"
+    );
+    const { createEhentaiTabHttp: createFreshEhentaiTabHttp } = await import(
+      "../src/background/ehentai-tab"
+    );
+    const source = {
+      site: "ehentai" as const,
+      id: "42",
+      url: "https://e-hentai.org/g/42/0123456789/",
+    };
+    const executeScript = vi.fn().mockResolvedValue([
+      { result: { ok: true, status: 200, text: "<html></html>" } },
+    ]);
+    vi.stubGlobal("chrome", { scripting: { executeScript } });
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response("<html></html>"),
+    );
+    const visitorHttp = createFreshGalleryHttp(fetcher);
+    await visitorHttp.text(source.url);
+
+    const readerHttp = createFreshEhentaiTabHttp(
+      source,
+      { tabId: 7, documentId: "reader-document" },
+    );
+    const pending = readerHttp.text(source.url);
+    // A system clock correction must not change the already reserved interval.
+    vi.setSystemTime(new Date("2000-01-01T00:00:00Z"));
+    await vi.advanceTimersByTimeAsync(399);
+    expect(executeScript).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toBe("<html></html>");
+    expect(executeScript).toHaveBeenCalledOnce();
+  });
+
+  it("rechecks delayed throttle timers before admitting each request", async () => {
+    vi.resetModules();
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const timers: Array<{
+      id: number;
+      delay: number;
+      callback: () => void;
+      cleared: boolean;
+      fired: boolean;
+    }> = [];
+    let nextTimerId = 1;
+    vi.stubGlobal(
+      "setTimeout",
+      ((callback: () => void, delay = 0) => {
+        const timer = {
+          id: nextTimerId++,
+          delay,
+          callback,
+          cleared: false,
+          fired: false,
+        };
+        timers.push(timer);
+        return timer.id;
+      }) as typeof setTimeout,
+    );
+    vi.stubGlobal(
+      "clearTimeout",
+      ((id: number) => {
+        const timer = timers.find((candidate) => candidate.id === id);
+        if (timer) timer.cleared = true;
+      }) as typeof clearTimeout,
+    );
+
+    try {
+      const { waitForEhentaiRequestSlot: waitForSlot } = await import(
+        "../src/background/gallery-site-http"
+      );
+      await waitForSlot();
+      let secondAdmitted = false;
+      let thirdAdmitted = false;
+      const second = waitForSlot().then(() => {
+        secondAdmitted = true;
+      });
+      const third = waitForSlot().then(() => {
+        thirdAdmitted = true;
+      });
+      expect(timers.map((timer) => timer.delay)).toEqual([400, 400]);
+
+      // Model a suspended worker where both 400 ms timers wake at t=2,000 ms.
+      now = 2_000;
+      timers[0].fired = true;
+      timers[0].callback();
+      timers[1].fired = true;
+      timers[1].callback();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(secondAdmitted).toBe(true);
+      expect(thirdAdmitted).toBe(false);
+      const pending = timers.filter((timer) => !timer.cleared && !timer.fired);
+      expect(pending.map((timer) => timer.delay)).toEqual([400]);
+
+      now += 400;
+      pending[0].fired = true;
+      pending[0].callback();
+      await Promise.all([second, third]);
+      expect(thirdAdmitted).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps a cancelled reader-tab request from executing after the shared wait", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2200-01-01T00:00:00Z"));
+    const { createGalleryHttp: createFreshGalleryHttp } = await import(
+      "../src/background/gallery-site-http"
+    );
+    const { createEhentaiTabHttp: createFreshEhentaiTabHttp } = await import(
+      "../src/background/ehentai-tab"
+    );
+    const source = {
+      site: "ehentai" as const,
+      id: "42",
+      url: "https://e-hentai.org/g/42/0123456789/",
+    };
+    const executeScript = vi.fn().mockResolvedValue([
+      { result: { ok: true, status: 200, text: "<html></html>" } },
+    ]);
+    vi.stubGlobal("chrome", { scripting: { executeScript } });
+    const visitorHttp = createFreshGalleryHttp(async () => new Response("<html></html>"));
+    await visitorHttp.text(source.url);
+
+    const controller = new AbortController();
+    const readerHttp = createFreshEhentaiTabHttp(
+      source,
+      { tabId: 7, documentId: "reader-document" },
+      controller.signal,
+    );
+    const pending = readerHttp.text(source.url);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      code: "gallery_reader_tab_required",
+    });
+    expect(executeScript).not.toHaveBeenCalled();
+
+    const followup = createFreshEhentaiTabHttp(
+      source,
+      { tabId: 7, documentId: "reader-document" },
+    ).text(source.url);
+    await vi.advanceTimersByTimeAsync(399);
+    expect(executeScript).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(followup).resolves.toBe("<html></html>");
+    expect(executeScript).toHaveBeenCalledOnce();
   });
 });

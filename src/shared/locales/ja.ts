@@ -63,7 +63,7 @@ export const ja: LocaleMessages = {
   // Current Section
   currentSectionAria: "現在のダウンロード",
   noCurrentTitle: "現在進行中のダウンロードはありません",
-  serialNote: "1件ずつ、順番にダウンロード",
+  serialNote: "サイトごとに1件ずつダウンロード",
   currentLabel: "現在のファイル",
   reconcileStartedDownload: "開始済みダウンロードを照合",
   manageInChrome: "Chrome でこのダウンロードを管理",
@@ -73,6 +73,11 @@ export const ja: LocaleMessages = {
   downloadProgressAria: "ダウンロード進捗",
   unknownSize: "サイズ不明",
   checkingSite: "サイトの状態を確認中...",
+  lanePausedNotice: "このソースは一時停止中です。キューを再開するか、要対応の項目を再試行してください。",
+  resumeLane: "キューを再開",
+  externalKatfileWait: "Chrome で別の Katfile ダウンロード中です。完了後にキューを再開します。",
+  laneRateLimitedNotice: "サイトがアクセスを制限しています。制限が解除されたら、元の項目を再試行してください。",
+  retryRateLimitedItem: "制限解除後に再試行",
 
   // Add Panel
   addPanelTitle: "ダウンロードを追加",
@@ -272,7 +277,7 @@ export const ja: LocaleMessages = {
   notifyCycleCompleteTitle: "QueueCat キュー完了",
   notifyCycleCompleteMessage: "Katfile のダウンロードがすべて完了しました。",
   notifyNeedsHelpTitle: "QueueCat からのお願い",
-  notifyQueuePausedTitle: "QueueCat キューを一時停止しました",
+  notifyQueuePausedTitle: "QueueCat 対応が必要な項目があります",
   notifyTestTitle: "QueueCat テスト通知",
   notifyTestMessage: "通知は正常に機能しています。",
 

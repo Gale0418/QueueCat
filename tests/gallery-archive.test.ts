@@ -2,7 +2,9 @@ import {
   BlobReader,
   BlobWriter,
   ZipReader,
+  ZipWriter,
 } from "@zip.js/zip.js/lib/zip-core-external.js";
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   createArchiveManager,
@@ -338,14 +340,14 @@ describe("ZIP 私有圖庫封裝", () => {
       url: urlA,
     };
     await expect(manager.stagePage(input)).rejects.toThrow(
-      "gallery_archive_quota",
+      "gallery_archive_storage_full",
     );
     await expect(manager.stagePage(input)).resolves.toMatchObject({
       staged: 1,
     });
   });
 
-  it("stage 在跨過 2 GiB 前拒絕寫入，並拒絕超出頁數或單頁上限的 receipt", async () => {
+  it("stage 在跨過 8 GiB 硬上限前拒絕寫入，並拒絕超出頁數或單頁上限的 receipt", async () => {
     const { root, manager, fetcher } = setup();
     const archiveRoot = await root.getDirectoryHandle("queuecat-archives", {
       create: true,
@@ -353,6 +355,7 @@ describe("ZIP 私有圖庫封裝", () => {
     const item = (await archiveRoot.getDirectoryHandle(key, {
       create: true,
     })) as MemoryDirectory;
+    expect(MAX_GALLERY_ARCHIVE_BYTES).toBe(8 * 1024 * 1024 * 1024);
     const pagesAtLimit = MAX_GALLERY_ARCHIVE_BYTES / (32 * 1024 * 1024);
     const validEntries = Array.from({ length: pagesAtLimit }, (_, index) => ({
       index,
@@ -366,7 +369,7 @@ describe("ZIP 私有圖庫封裝", () => {
         JSON.stringify({
           version: 1,
           fingerprint,
-          total: 65,
+          total: pagesAtLimit + 1,
           entries: validEntries,
         }),
       ),
@@ -375,12 +378,12 @@ describe("ZIP 私有圖庫封裝", () => {
       manager.stagePage({
         key,
         fingerprint,
-        total: 65,
+        total: pagesAtLimit + 1,
         index: pagesAtLimit,
         hash: hashA,
         url: urlA,
       }),
-    ).rejects.toThrow("gallery_archive_limit");
+    ).rejects.toThrow("gallery_archive_size_limit");
     expect(fetcher).toHaveBeenCalledOnce();
     expect(item.files.has(`page-${pagesAtLimit}.webp`)).toBe(false);
 
@@ -402,7 +405,6 @@ describe("ZIP 私有圖庫封裝", () => {
               contentSHA: hashA,
               sourceHash: hashA,
             },
-            { index: 1, size: 12, contentSHA: hashB, sourceHash: hashB },
           ],
         }),
       ),
@@ -417,6 +419,162 @@ describe("ZIP 私有圖庫封裝", () => {
         url: urlA,
       }),
     ).rejects.toThrow("gallery_archive_receipt_mismatch");
+  });
+
+  it("可從合成的 282 頁、超過 2 GiB receipt 後續存小頁並保留舊頁", async () => {
+    const { root, manager } = setup();
+    const archiveRoot = await root.getDirectoryHandle("queuecat-archives", {
+      create: true,
+    });
+    const item = (await archiveRoot.getDirectoryHandle(key, {
+      create: true,
+    })) as MemoryDirectory;
+    const priorBlob = webp(1);
+    const priorBytes = new Uint8Array(await priorBlob.arrayBuffer());
+    const priorDigest = createHash("sha256").update(priorBytes).digest("hex");
+    const pageCount = 282;
+    const virtualPageSize = 8 * 1024 * 1024;
+    const priorEntries = Array.from({ length: pageCount }, (_, index) => ({
+      index,
+      // Virtual accounting keeps this fixture tiny while modeling old staged
+      // progress above 2 GiB. The page payloads below are small sentinels.
+      size: virtualPageSize,
+      contentSHA: priorDigest,
+      sourceHash: hashA,
+    }));
+    const originalReceipt = {
+      version: 1,
+      fingerprint,
+      total: pageCount + 1,
+      entries: priorEntries,
+    };
+    for (let index = 0; index < pageCount; index++)
+      item.files.set(`page-${index}.webp`, priorBytes.slice());
+    item.files.set(
+      "receipt.json",
+      new TextEncoder().encode(JSON.stringify(originalReceipt)),
+    );
+
+    const result = await manager.stagePage({
+      key,
+      fingerprint,
+      total: pageCount + 1,
+      index: pageCount,
+      hash: hashB,
+      url: urlB,
+    });
+
+    expect(pageCount * virtualPageSize).toBeGreaterThan(
+      2 * 1024 * 1024 * 1024,
+    );
+    expect(result).toEqual({
+      staged: pageCount + 1,
+      bytes: pageCount * virtualPageSize + webp(2).size,
+    });
+    for (let index = 0; index < pageCount; index++)
+      expect(item.files.get(`page-${index}.webp`)).toEqual(priorBytes);
+    const updated = JSON.parse(
+      new TextDecoder().decode(item.files.get("receipt.json")),
+    );
+    expect(updated.entries.slice(0, pageCount)).toEqual(priorEntries);
+    expect(updated.entries[pageCount]).toMatchObject({
+      index: pageCount,
+      size: webp(2).size,
+      sourceHash: hashB,
+    });
+    expect(item.files.get(`page-${pageCount}.webp`)).toEqual(
+      new Uint8Array(await webp(2).arrayBuffer()),
+    );
+  });
+
+  it("pack 遇到儲存空間不足時保留已驗證頁面，清除暫存並可重試", async () => {
+    const { root, manager } = setup();
+    const common = {
+      key,
+      fingerprint,
+      total: 2,
+      hashes: [hashA, hashB],
+      names: ["page-1.jpg", "page-2.jpg"],
+    };
+    await manager.stagePage({ ...common, index: 0, hash: hashA, url: urlA });
+    await manager.stagePage({ ...common, index: 1, hash: hashB, url: urlB });
+    const item = (await (
+      await root.getDirectoryHandle("queuecat-archives")
+    ).getDirectoryHandle(key)) as MemoryDirectory;
+    const pagesBefore = [
+      item.files.get("page-0.webp")!.slice(),
+      item.files.get("page-1.webp")!.slice(),
+    ];
+    const receiptBefore = item.files.get("receipt.json")!.slice();
+    item.files.set("gallery.zip.part", new Uint8Array([1, 2, 3]));
+    item.failClose.add("gallery.zip");
+
+    await expect(manager.pack(common)).rejects.toThrow(
+      "gallery_archive_storage_full",
+    );
+    expect(item.files.get("page-0.webp")).toEqual(pagesBefore[0]);
+    expect(item.files.get("page-1.webp")).toEqual(pagesBefore[1]);
+    expect(item.files.get("receipt.json")).toEqual(receiptBefore);
+    expect(item.files.get("gallery.zip.part")).toBeUndefined();
+    expect(item.files.get("gallery.zip")?.byteLength ?? 0).toBe(0);
+
+    const result = await manager.pack(common);
+    const reader = new ZipReader(
+      new BlobReader(await (await fetch(result.url)).blob()),
+      { checkCrc32: true },
+    );
+    try {
+      const entries = await reader.getEntries();
+      expect(entries.map((entry) => entry.filename)).toEqual([
+        "page-1.webp",
+        "page-2.webp",
+      ]);
+    } finally {
+      await reader.close();
+      await manager.cleanup(key);
+    }
+  });
+
+  it("zip.js 的小型強制 ZIP64 封裝可由同套 reader 讀回", async () => {
+    const writer = new ZipWriter(new BlobWriter("application/zip"), {
+      level: 0,
+      useWebWorkers: false,
+      zip64: true,
+    });
+    await writer.add("small.webp", new BlobReader(webp(1)), {
+      level: 0,
+      useWebWorkers: false,
+      compressionMethod: 0,
+    });
+    const zip = await writer.close();
+    const bytes = new Uint8Array(await zip.arrayBuffer());
+    const hasSignature = (signature: number) => {
+      for (let index = 0; index <= bytes.length - 4; index++)
+        if (
+          bytes[index] === (signature & 0xff) &&
+          bytes[index + 1] === ((signature >>> 8) & 0xff) &&
+          bytes[index + 2] === ((signature >>> 16) & 0xff) &&
+          bytes[index + 3] === ((signature >>> 24) & 0xff)
+        )
+          return true;
+      return false;
+    };
+    expect(hasSignature(0x06064b50)).toBe(true); // ZIP64 end of central directory
+    expect(hasSignature(0x07064b50)).toBe(true); // ZIP64 locator
+
+    const reader = new ZipReader(new BlobReader(zip), { checkCrc32: true });
+    try {
+      const entries = await reader.getEntries();
+      expect(entries.map((entry) => entry.filename)).toEqual(["small.webp"]);
+      if (!("getData" in entries[0])) throw new Error("expected file entry");
+      expect(
+        new Uint8Array(
+          await (await entries[0].getData(new BlobWriter())).arrayBuffer(),
+        ),
+      ).toEqual(new Uint8Array(await webp(1).arrayBuffer()));
+    } finally {
+      await reader.close();
+    }
   });
 
   it("pack manifest mismatch 會拒絕，不會留下可下載半成品", async () => {

@@ -60,7 +60,7 @@ export const zhTW: LocaleMessages = {
   // Current Section
   currentSectionAria: "目前下載",
   noCurrentTitle: "目前沒有進行中的下載",
-  serialNote: "一次一筆，依序下載",
+  serialNote: "各網站依序下載",
   currentLabel: "目前檔案",
   reconcileStartedDownload: "核對已開始的下載",
   manageInChrome: "到 Chrome 管理這筆下載",
@@ -70,6 +70,11 @@ export const zhTW: LocaleMessages = {
   downloadProgressAria: "下載進度",
   unknownSize: "大小未知",
   checkingSite: "正在確認網站狀態",
+  lanePausedNotice: "這個來源目前暫停中；你可以重新開始佇列，或重試需要處理的項目。",
+  resumeLane: "繼續排隊",
+  externalKatfileWait: "Chrome 正在下載其他 Katfile 檔案，完成後繼續",
+  laneRateLimitedNotice: "這個網站已限制請求。等限制解除後，請重試原項目。",
+  retryRateLimitedItem: "限制解除後重試",
 
   // Add Panel
   addPanelTitle: "新增下載",
@@ -243,7 +248,7 @@ export const zhTW: LocaleMessages = {
   notifyCycleCompleteTitle: "QueueCat 佇列已完成",
   notifyCycleCompleteMessage: "本輪 Katfile 下載工作已結束。",
   notifyNeedsHelpTitle: "QueueCat 需要你協助",
-  notifyQueuePausedTitle: "QueueCat 已暫停佇列",
+  notifyQueuePausedTitle: "QueueCat 有項目待處理",
   notifyTestTitle: "QueueCat 測試通知",
   notifyTestMessage: "通知設定正常。",
 

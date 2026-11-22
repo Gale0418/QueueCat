@@ -8,7 +8,7 @@
 
 - 使用者將角色升級為同一間小房間的生活片段；完成 v3 家具／筆電／手機版。桌椅與沙發採配對局部編輯；獨立 Luna 看六張圖確認 PASS，無必要修正。五圖總覽與380px彈窗確認，build、alpha/提示詞與ZIP結構檢查通過。詳見 design/reference/room-v3-review.md。
 
-- Last organized: 2026-11-18
+- Last organized: 2026-11-23
 
 - 根目錄直接載入／dist只放ZIP已完成，使用者已確認載入。新增安全根目錄發布與ZIP腳本，HTML原始入口在entries。
 - 實站等待原文重複廣告，已修正摘要與字級（說明/按鈕14px、檔名16px、倒數20px）。
@@ -44,3 +44,7 @@
 ## 2026-11-18 圖庫與下載恢復原始碼交付
 
 QC-T35：CodeRabbit 審查 150／7／4 檔，三個問題經查證後修正兩個、排除一個。最終 380 項自動測試、MV3 及 ZIP 打包通過；隔離 Chromium 151 的原生彈窗修後高 556 px，頁尾可操作。README、審查處置和驗收證據見 [本輪交付紀錄](release-20261118.md)。由 Git 直接交付 `main`；E-Hentai 六筆與 Katfile 全自動實站流程保留 Review。
+
+## 2026-11-23 分站排隊與 8 GiB ZIP64
+
+QC-T36、QC-T37、QC-T38。各站每次執行一筆，各站可同時處理。大型圖庫串流封裝為單一 ZIP，成品上限 8 GiB，重試會沿用有效暫存。Chromium 隔離下載與實際讀回 4.03 GiB ZIP64 通過。CodeRabbit 三輪審查 33／13／4 檔，最後一輪 0 項。已核對 419 項 TypeScript／UI 測試、22 項 Rust 測試、45 項隔離瀏覽器測試及 MV3 安裝包。個人 Chrome 佇列與真實網站情境維持 Review。驗收範圍與審查處置見[原始碼交付紀錄](release-20261123.md)。

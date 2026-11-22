@@ -525,7 +525,10 @@ describe("前往工作分頁時自動接回來源觀察", () => {
           expectedUrl: "https://katfile.co/get/file",
         };
       if (scenario === "paused") seed.running = false;
-      if (scenario === "inactive") seed.activeId = seed.items[1].id;
+      if (scenario === "inactive") {
+        seed.activeId = seed.items[1].id;
+        seed.activeIds = { katfile: seed.activeId };
+      }
       const restored = fixture(seed);
       await restored.engine.command({ kind: "focus", id: seed.items[0].id });
       expect(restored.state!.items[0].status).toBe("blocked");
@@ -908,6 +911,14 @@ describe("手動開始下載後的明確核對", () => {
 });
 
 describe("QueueEngine", () => {
+  it("opens the manager on the exact download selected in the popup", async () => {
+    const f = fixture();
+    await f.engine.command({ kind: "open-manager", section: "reconcile", itemId: "eh-target" });
+    expect(f.created[0]).toMatch(/\/manager\.html#reconcile=eh-target$/);
+    await f.engine.command({ kind: "open-manager", section: "reconcile" });
+    expect(f.created[1]).toMatch(/\/manager\.html#reconcile$/);
+  });
+
   it("external creation preserves the earlier countdown alarm and respects pause", async () => {
     const f = fixture();
     await f.engine.command({ kind: "add", urls: [url1] });

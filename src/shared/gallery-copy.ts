@@ -134,9 +134,9 @@ export const galleryCopyEntries = {
     ja: "E-Hentai が Chrome タブからの要求を拒否しました。作品ページを再読み込みし、ページ一覧が表示されることを確認してから再試行してください。",
   },
   rateLimited: {
-    en: "The site is limiting requests. The queue is paused; wait, then retry and start it again. Staged pages are kept.",
-    "zh-TW": "網站目前限制請求，佇列已暫停。請稍後重試並重新開始排隊；已暫存的頁面會保留。",
-    ja: "サイトがアクセスを制限したため、キューを一時停止しました。時間をおいて再試行し、キューを再開してください。一時保存済みのページは保持されます。",
+    en: "This site is limiting requests. Its queue is paused and staged pages are kept. Retry when the limit clears.",
+    "zh-TW": "這個網站已限制請求，本站佇列暫停，已暫存的頁面會保留。請等限制解除後再重試。",
+    ja: "サイトがアクセスを制限しています。このサイトのキューを一時停止し、一時保存済みのページを保持します。制限が解除されたら再試行してください。",
   },
   unsupportedMedia: {
     en: "This work contains unsupported media, such as video.",
@@ -214,9 +214,24 @@ export const galleryCopyEntries = {
     ja: "{done} / {total} ページ一時保存済み",
   },
   zipLimit: {
-    en: "Exceeds 2GiB limit or insufficient storage space",
-    "zh-TW": "超過 2GiB 限制或儲存空間不足",
-    ja: "2GiB 制限超過または空き容量不足",
+    en: "Older record: the archive may have exceeded the 2GiB limit or run out of storage. Retry it in the new version.",
+    "zh-TW": "舊版紀錄：可能超過 2GiB 限制或儲存空間不足。請在新版重試。",
+    ja: "旧版の記録：2GiB 制限超過またはストレージ不足の可能性があります。新しいバージョンで再試行してください。",
+  },
+  storageFull: {
+    en: "Not enough temporary storage to package this album. Free up space, then retry.",
+    "zh-TW": "暫存空間不足，無法封裝這本圖庫。請釋出空間後重試。",
+    ja: "この作品を ZIP にまとめるための一時ストレージが不足しています。空き容量を確保してから再試行してください。",
+  },
+  destinationFull: {
+    en: "Chrome could not save the archive because the download destination is out of space. Free up space at the Chrome download location, then retry.",
+    "zh-TW": "Chrome 下載位置的磁碟空間不足，無法儲存封裝檔。請釋出下載位置的空間後重試。",
+    ja: "Chrome の保存先の空き容量が不足しているため、アーカイブを保存できません。Chrome のダウンロード先の空き容量を確保してから再試行してください。",
+  },
+  sizeLimit: {
+    en: "This album exceeds the current version's 8 GiB single-archive packaging limit.",
+    "zh-TW": "這本圖庫超過目前版本的 8 GiB 單本封裝上限。",
+    ja: "この作品は現在のバージョンの単一アーカイブ容量上限（8 GiB）を超えています。",
   },
   stagingMissing: {
     en: "Staged files missing or unverified; needs recollection",

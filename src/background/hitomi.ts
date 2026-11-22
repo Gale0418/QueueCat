@@ -20,6 +20,7 @@ const GG_CACHE_MS = 20 * 60 * 1_000;
 export type HitomiClientErrorCode =
   | "gallery_invalid_metadata"
   | "gallery_request_failed"
+  | "gallery_rate_limited"
   | "gallery_unavailable"
   | "gallery_invalid_routing";
 
@@ -218,7 +219,9 @@ async function fetchText(
           `${METADATA_ORIGIN}/galleries/`,
         );
         const code =
-          response.status === 404 && isMetadataEndpoint
+          response.status === 429 || response.status === 509
+            ? "gallery_rate_limited"
+            : response.status === 404 && isMetadataEndpoint
             ? "gallery_unavailable"
             : "gallery_request_failed";
         throw new HitomiClientError(

@@ -50,6 +50,31 @@ it("formats gallery page progress without inventing a percentage", () => {
       translateGalleryMessage("Hitomi 圖庫圖片清單遺失，請重新核對", language),
     ).not.toContain("遺失");
   }
+  for (const language of ["zh-TW", "en", "ja"] as const) {
+    for (const legacyCode of ["gallery_archive_quota", "gallery_archive_limit"]) {
+      expect(translateGalleryMessage(legacyCode, language)).toContain(
+        language === "zh-TW" ? "新版重試" : language === "en" ? "new version" : "新しいバージョン",
+      );
+      expect(translateGalleryMessage(legacyCode, language)).toMatch(
+        /2GiB|2ギガ|2GiB/,
+      );
+      expect(translateGalleryMessage(legacyCode, language)).toContain(
+        language === "zh-TW" ? "儲存空間不足" : language === "en" ? "storage" : "ストレージ不足",
+      );
+    }
+    expect(translateGalleryMessage("gallery_archive_storage_full", language)).toContain(
+      language === "zh-TW" ? "暫存空間不足" : language === "en" ? "temporary storage" : "一時ストレージ",
+    );
+    const sizeLimit = translateGalleryMessage("gallery_archive_size_limit", language);
+    expect(sizeLimit).toContain(
+      language === "zh-TW" ? "單本封裝上限" : language === "en" ? "single-archive packaging limit" : "単一アーカイブ容量上限",
+    );
+    expect(sizeLimit).not.toMatch(/2\s*GiB|2ギガ/);
+    expect(sizeLimit).toMatch(/8\s*GiB|8ギガ/);
+    expect(translateGalleryMessage("gallery_archive_destination_full", language)).toContain(
+      language === "zh-TW" ? "Chrome 下載位置" : language === "en" ? "download destination" : "Chrome の保存先",
+    );
+  }
 });
 
 it("distinguishes ZIP staging, packaging, and Chrome completion", () => {
@@ -125,6 +150,31 @@ it("renders escaped gallery titles and progress, and disables extraction for a g
   window.history.replaceState({}, "", "#add");
   await import("../src/ui/main");
   await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const multi = structuredClone(state);
+  const ehentaiActive = galleryItem("eh-active", "E-Hentai album", 0, 3);
+  ehentaiActive.sourceUrl = "https://e-hentai.org/g/123/abcdef1234/";
+  ehentaiActive.status = "blocked";
+  ehentaiActive.reason = "gallery_rate_limited";
+  const ehentaiNext = { ...ehentaiActive, id: "eh-next", title: "eh-next.jpg", status: "queued" as const };
+  const hitomiNext = { ...item, id: "hit-next", title: "hit-next.jpg", status: "queued" as const };
+  multi.items.push(ehentaiActive, ehentaiNext, hitomiNext);
+  multi.activeIds = { hitomi: item.id, ehentai: ehentaiActive.id };
+  multi.activeId = ehentaiActive.id;
+  multi.pausedLanes = ["ehentai"];
+  multi.externalDownloadId = 77;
+  multi.externalWaitReason = "external_download";
+  multi.externalTransfer = { title: "Katfile external.zip", bytesReceived: 512, totalBytes: 1024, speed: 16 };
+  changed!({ [STORAGE_KEY]: { newValue: multi } }, "local");
+  expect(document.querySelectorAll("#current .current-lane")).toHaveLength(3);
+  expect(document.querySelector('#current .current-lane[data-lane="hitomi"]')?.textContent).toContain("Hitomi");
+  expect(document.querySelector('#current .current-lane[data-lane="ehentai"]')?.textContent).toContain("E-Hentai");
+  expect(document.querySelector('#current .current-lane[data-lane="katfile"]')?.textContent).toContain("Katfile external.zip");
+  expect(document.querySelector('#current .current-lane[data-lane="hitomi"] .next-file')?.textContent).toContain("hit-next.jpg");
+  expect(document.querySelector('#current .current-lane[data-lane="ehentai"] .next-file')?.textContent).toContain("eh-next.jpg");
+  expect(document.querySelector('#current .lane-paused [data-action="retry"][data-item="eh-active"]')?.textContent).toContain("Retry after limit clears");
+  expect(document.querySelector('#current [data-item="eh-active"][data-action="focus"]')).not.toBeNull();
+  changed!({ [STORAGE_KEY]: { newValue: state } }, "local");
 
   document
     .querySelector<HTMLButtonElement>(`[data-select="${item.id}"]`)!

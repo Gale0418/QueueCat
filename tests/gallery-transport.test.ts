@@ -216,7 +216,7 @@ describe("圖庫傳輸取消與錯誤收尾", () => {
       expect(sent.find(({ action }) => action === "pack")).toMatchObject({
         input: { names: ["game_007.jpg"] },
       });
-      expect(sent.filter(({ action }) => action === "status")).toHaveLength(4);
+      expect(sent.filter(({ action }) => action === "status")).toHaveLength(8);
       expect(rules[0]).toMatchObject({
         addRules: [
           {
@@ -253,7 +253,136 @@ describe("圖庫傳輸取消與錯誤收尾", () => {
           },
         ],
       });
-      expect(rules.at(-1)).toMatchObject({ removeRuleIds: [42_017] });
+      expect(rules.at(-1)).toMatchObject({ removeRuleIds: [42_020] });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("不同站點可並行，同站 stage 串行且各自清理 Referer rule", async () => {
+    const extensionId = "queuecat-test";
+    const extensionUrl = `chrome-extension://${extensionId}/`;
+    const foxUrl1 = validFoxUrl;
+    const foxUrl2 = "https://i3.hentaifox.com/5/42/2.jpg";
+    const ehentaiUrl = "https://a.b.hath.network/h/a/b/ev01_01.webp";
+    const blobUrl = `blob:${extensionUrl.slice(0, -1)}/d2e31f84-44ee-4a22-9f04-1a1b2c3d4e5f`;
+    const stageStarted = new Map<string, () => void>();
+    const startedUrls = new Set<string>();
+    const stageReplies = new Map<
+      string,
+      { promise: Promise<Record<string, unknown>>; resolve: (value: Record<string, unknown>) => void }
+    >();
+    const prepareStage = (url: string) => {
+      let resolveStarted!: () => void;
+      stageStarted.set(url, () => resolveStarted());
+      const started = new Promise<void>((resolve) => {
+        resolveStarted = resolve;
+      });
+      let resolveReply!: (value: Record<string, unknown>) => void;
+      const promise = new Promise<Record<string, unknown>>((resolve) => {
+        resolveReply = resolve;
+      });
+      stageReplies.set(url, { promise, resolve: resolveReply });
+      return started;
+    };
+    const fox1Started = prepareStage(foxUrl1);
+    const fox2Started = prepareStage(foxUrl2);
+    const ehStarted = prepareStage(ehentaiUrl);
+    const activeRules = new Map<number, Record<string, unknown>>();
+    const updates: Array<{ removeRuleIds: number[]; addRules?: Array<Record<string, unknown>> }> = [];
+    const messages: Array<Record<string, unknown>> = [];
+    let documentOpen = false;
+    const createDocument = vi.fn(async () => {
+      documentOpen = true;
+    });
+    const closeDocument = vi.fn(async () => {
+      documentOpen = false;
+    });
+    vi.stubGlobal("chrome", {
+      runtime: {
+        id: extensionId,
+        getURL: (path: string) => `${extensionUrl}${path}`,
+        getContexts: vi.fn(async () => (documentOpen ? [{}] : [])),
+        onMessage: { addListener: vi.fn() },
+        sendMessage: vi.fn(async (message: Record<string, unknown>) => {
+          messages.push(message);
+          if (message.action === "status") return { ok: true, idle: true };
+          if (message.action === "prepare")
+            return { ok: true, blobUrl, idle: true };
+          if (message.action === "stagePage") {
+            const input = message.input as { url: string };
+            startedUrls.add(input.url);
+            stageStarted.get(input.url)?.();
+            return stageReplies.get(input.url)!.promise;
+          }
+          throw new Error(`unexpected action: ${String(message.action)}`);
+        }),
+      },
+      offscreen: { createDocument, closeDocument },
+      declarativeNetRequest: {
+        updateSessionRules: vi.fn(async (update: {
+          removeRuleIds: number[];
+          addRules?: Array<Record<string, unknown>>;
+        }) => {
+          updates.push(update);
+          for (const id of update.removeRuleIds) activeRules.delete(id);
+          for (const rule of update.addRules || [])
+            activeRules.set(rule.id as number, rule);
+        }),
+      },
+    });
+    try {
+      const transport = createGalleryTransport({ cleanupMs: 50 });
+      const fox1 = transport.archive.stagePage({
+        key: "11111111-1111-4111-8111-111111111111",
+        fingerprint: "f".repeat(64),
+        total: 1,
+        index: 0,
+        hash: "a".repeat(64),
+        url: foxUrl1,
+        site: "hentaifox",
+      });
+      await fox1Started;
+      const fox2 = transport.archive.stagePage({
+        key: "22222222-2222-4222-8222-222222222222",
+        fingerprint: "e".repeat(64),
+        total: 1,
+        index: 0,
+        hash: "b".repeat(64),
+        url: foxUrl2,
+        site: "hentaifox",
+      });
+      const eh = transport.archive.stagePage({
+        key: "33333333-3333-4333-8333-333333333333",
+        fingerprint: "d".repeat(64),
+        total: 1,
+        index: 0,
+        hash: "c".repeat(64),
+        url: ehentaiUrl,
+        site: "ehentai",
+      });
+      await ehStarted;
+      expect(startedUrls.has(foxUrl2)).toBe(false);
+      expect(createDocument).toHaveBeenCalledOnce();
+
+      await expect(transport.prepare(validImageUrl)).resolves.toBe(blobUrl);
+      expect([...activeRules.keys()].sort()).toEqual([42_018, 42_020]);
+      expect(closeDocument).not.toHaveBeenCalled();
+
+      stageReplies.get(ehentaiUrl)!.resolve({ ok: true, staged: 1, bytes: 12 });
+      await expect(eh).resolves.toMatchObject({ staged: 1, bytes: 12 });
+      expect([...activeRules.keys()]).toEqual([42_020]);
+      expect(closeDocument).not.toHaveBeenCalled();
+
+      stageReplies.get(foxUrl1)!.resolve({ ok: true, staged: 1, bytes: 12 });
+      await expect(fox1).resolves.toMatchObject({ staged: 1, bytes: 12 });
+      await fox2Started;
+      expect([...activeRules.keys()]).toEqual([42_020]);
+      stageReplies.get(foxUrl2)!.resolve({ ok: true, staged: 1, bytes: 12 });
+      await expect(fox2).resolves.toMatchObject({ staged: 1, bytes: 12 });
+      expect(activeRules.size).toBe(0);
+      expect(updates.some((update) => update.removeRuleIds.includes(42_018))).toBe(true);
+      expect(updates.some((update) => update.removeRuleIds.includes(42_020))).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -300,7 +429,7 @@ describe("圖庫傳輸取消與錯誤收尾", () => {
         }),
       ).resolves.toMatchObject({ staged: 1, bytes: 12 });
       expect(messages.filter(({ action }) => action === "status")).toHaveLength(
-        2,
+        3,
       );
       expect(
         messages.filter(
@@ -450,6 +579,7 @@ describe("圖庫傳輸取消與錯誤收尾", () => {
       expect(messages.map((message) => message.action)).toEqual([
         "prepare",
         "cancel",
+        "status",
       ]);
       expect(messages[1].requestId).toBe(messages[0].requestId);
       expect(blobs.size).toBe(0);
@@ -493,7 +623,10 @@ describe("圖庫傳輸取消與錯誤收尾", () => {
       await expect(transport.prepare(validImageUrl)).resolves.toBe(blobUrl);
       expect(updateSessionRules).toHaveBeenCalledTimes(3);
       expect(removeCalls).toBe(2);
-      expect(messages.map((message) => message.action)).toEqual(["prepare"]);
+      expect(messages.map((message) => message.action)).toEqual([
+        "prepare",
+        "status",
+      ]);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -530,10 +663,64 @@ describe("圖庫傳輸取消與錯誤收尾", () => {
       expect(messages.map((message) => message.action)).toEqual([
         "prepare",
         "cancel",
+        "status",
       ]);
       expect(messages[1].requestId).toBe(messages[0].requestId);
       expect(closeDocument).toHaveBeenCalledOnce();
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("stale release 不建立 offscreen，閒置回收錯誤不蓋過原傳輸錯誤", async () => {
+    const extensionId = "queuecat-test";
+    const extensionUrl = `chrome-extension://${extensionId}/`;
+    const blobUrl = `blob:${extensionUrl.slice(0, -1)}/d2e31f84-44ee-4a22-9f04-1a1b2c3d4e5f`;
+    let documentOpen = false;
+    const createDocument = vi.fn(async () => {
+      documentOpen = true;
+    });
+    const closeDocument = vi.fn(async () => {
+      throw new Error("close failed");
+    });
+    const sendMessage = vi.fn(async (message: Record<string, unknown>) => {
+      if (message.action === "status") return { ok: true, idle: true };
+      if (message.action === "prepare")
+        return { ok: false, error: "gallery_http_429" };
+      if (message.action === "cancel") return { ok: true, idle: true };
+      throw new Error(`unexpected action: ${String(message.action)}`);
+    });
+    vi.stubGlobal("chrome", {
+      runtime: {
+        id: extensionId,
+        getURL: (path: string) => `${extensionUrl}${path}`,
+        getContexts: vi.fn(async () => (documentOpen ? [{}] : [])),
+        onMessage: { addListener: vi.fn() },
+        sendMessage,
+      },
+      offscreen: { createDocument, closeDocument },
+      declarativeNetRequest: {
+        updateSessionRules: vi.fn(async () => undefined),
+      },
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const transport = createGalleryTransport({ cleanupMs: 50 });
+      await expect(transport.release("blob:https://example.org/stale")).resolves.toBeUndefined();
+      await expect(transport.release(blobUrl)).resolves.toBeUndefined();
+      expect(createDocument).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+
+      await expect(transport.prepare(validImageUrl)).rejects.toThrow(
+        "gallery_http_429",
+      );
+      expect(closeDocument).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalledWith(
+        "QueueCat 圖庫 offscreen 閒置回收失敗",
+        expect.any(Error),
+      );
+    } finally {
+      log.mockRestore();
       vi.unstubAllGlobals();
     }
   });

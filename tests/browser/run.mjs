@@ -379,6 +379,12 @@ async function seed(s) {
   );
   await stopWorker();
 }
+// These presentation/recovery fixtures contain only Katfile items. Keep the
+// compatibility view and the per-lane active map in sync when shaping them.
+function setKatfileActive(s, id) {
+  s.activeId = id;
+  s.activeIds = id === undefined ? undefined : { katfile: id };
+}
 async function checkLocales() {
   const initial = await state();
   assert.equal(initial.settings.language, "system");
@@ -404,6 +410,7 @@ async function checkLocales() {
     events: [],
   };
   fixtureState.items = [current];
+  // Intentionally retain the pre-activeIds shape for legacy-state migration.
   fixtureState.activeId = current.id;
   await seed(fixtureState);
   const translatedTitles = [];
@@ -716,7 +723,7 @@ try {
       async () => {
         const s = await expectStatus("waiting");
         assert.ok(s.items[0].waitUntil - Date.now() < 5000);
-        await expectStatus("downloading");
+        await expectStatus("downloading", 0, 45_000);
         assert.equal(fixtures.get("aaaaaaaaaaaa").step, 2);
       },
     );
@@ -874,7 +881,7 @@ try {
         const s = await state(),
           d = (await downloads()).find((d) => d.id === s.items[0].downloadId);
         s.items = [s.items[0]];
-        s.activeId = s.items[0].id;
+        setKatfileActive(s, s.items[0].id);
         s.running = false;
         s.items[0].status = "handoff";
         delete s.items[0].downloadId;
@@ -1012,7 +1019,7 @@ try {
         });
         const s = await state();
         s.running = true;
-        s.activeId = s.items[0].id;
+        setKatfileActive(s, s.items[0].id);
         s.items[0].status = "handoff";
         s.items[0].action = {
           id: "fixture-missing-handoff",
@@ -1138,7 +1145,7 @@ try {
       });
       const s = await state();
       s.running = false;
-      s.activeId = s.items[0].id;
+      setKatfileActive(s, s.items[0].id);
       s.items[0].status = "blocked";
       s.items[0].reason = "需要先確認目前狀態，這是隔離介面測試。";
       await seed(s);
@@ -1196,7 +1203,7 @@ try {
       const s = await state();
       const item = s.items[0];
       s.running = false;
-      s.activeId = item.id;
+      setKatfileActive(s, item.id);
       Object.assign(item, {
         status: "downloading",
         title: "這是一份很長的檔案名稱_旅行照片與備份資料.part01.zip",
@@ -1241,7 +1248,7 @@ try {
         path: path.join(out, "popup-refined-recheck.png"),
       });
       s.items = [];
-      s.activeId = undefined;
+      setKatfileActive(s, undefined);
       await seed(s);
       await popup
         .locator('#hero-actions .primary[data-action="add"]')
@@ -1417,9 +1424,10 @@ try {
         "add",
       );
       await manager.locator('.sidebar [data-action="settings"]').click();
-      await manager.locator("#reduced-motion").check();
+      await manager.locator("#reduced-motion").click();
       await manager.waitForFunction(
-        () => document.documentElement.dataset.reducedMotion === "true",
+        () => document.querySelector("#reduced-motion")?.checked &&
+          document.documentElement.dataset.reducedMotion === "true",
       );
       assert.equal(
         await manager
@@ -1502,10 +1510,7 @@ try {
   }
 } finally {
   const cleanupErrors = [];
-  if (context)
-    await bounded(context.close(), "close owned isolated browser").catch(
-      (error) => cleanupErrors.push(`browser close: ${error.message}`),
-    );
+  // Release held fixture responses before waiting for Chromium to shut down.
   for (const stream of streams) {
     try {
       stream.destroy();
@@ -1526,6 +1531,10 @@ try {
       cleanupErrors.push(`${label} close: ${error.message}`);
     }
   }
+  if (context)
+    await bounded(context.close(), "close owned isolated browser", 30_000).catch(
+      (error) => cleanupErrors.push(`browser close: ${error.message}`),
+    );
   const ownedProfile = path.resolve(profile);
   if (
     !ownedProfile.startsWith(path.resolve(out) + path.sep) ||

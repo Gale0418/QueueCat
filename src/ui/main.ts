@@ -10,6 +10,7 @@ import { isAutomaticRetryCandidate } from "../shared/automatic-retry";
 import { previewUrls } from "../shared/urls";
 import { canRetryEhentaiReaderInTab } from "../shared/ehentai-reader-retry";
 import { parseGallerySource } from "../shared/gallery-sources";
+import { activeQueueItems, queueLane, type QueueLane } from "../shared/queue-lanes";
 import { GELBOORU_SESSION_KEY, gelbooruCredentials } from "../shared/gelbooru-session";
 import { findDownloads, request, preview, scenario } from "./client";
 import {
@@ -53,6 +54,25 @@ import {
 } from "./ehentai-import";
 const localizedIntroduction = () => gc("introduction");
 
+function reconcileHashTarget(hash: string): {
+  open: boolean;
+  specified: boolean;
+  itemId?: string;
+} {
+  if (hash === "#reconcile") return { open: true, specified: false };
+  if (!hash.startsWith("#reconcile=")) return { open: false, specified: false };
+  try {
+    return {
+      open: true,
+      specified: true,
+      itemId: decodeURIComponent(hash.slice("#reconcile=".length)),
+    };
+  } catch {
+    return { open: true, specified: true };
+  }
+}
+const initialReconcileTarget = reconcileHashTarget(location.hash);
+
 const popup = document.body.classList.contains("popup");
 if (popup && !preview && chrome.extension?.getViews?.({ type: "popup" }).includes(window)) {
   document.body.classList.add("toolbar-popup");
@@ -66,10 +86,15 @@ let state = initialState(),
 let pending = false,
   lastRows = "",
   toastTimer: ReturnType<typeof setTimeout>;
-let reconcileOpen = location.hash === "#reconcile";
+let reconcileOpen = initialReconcileTarget.open;
 let manualLoading = false;
+let manualLoadingItemId: string | undefined;
 let manualChoices: DownloadCandidate[] | undefined;
 let manualItemId: string | undefined;
+let reconcileItemId = initialReconcileTarget.itemId;
+let reconcileTargetSpecified = initialReconcileTarget.specified;
+let reconcilePanelSession = 0;
+let manualLookupGeneration = 0;
 let sourceTabs: SourceTab[] | undefined;
 let sourceTabsError = "";
 let sourceTabsLoading = false;
@@ -183,6 +208,7 @@ const html = (el: Element, value: string) => {
     "id",
     "data-action",
     "data-item",
+    "data-lane",
     "data-select",
     "data-download",
     "data-source-select-all",
@@ -309,10 +335,12 @@ function toast(message: string, tone: "info" | "success" = "info") {
 function meter(item: QueueItem) {
   if (item.gallery) {
     const percent = galleryPercent(item);
-    return `<div class="progress-line gallery-progress"><progress ${percent === undefined ? "" : `value="${percent}"`} max="100" aria-label="${e(`${gc("album")}: ${galleryPageProgress(item)}`)}"></progress><span>${e(galleryPageProgress(item))}${percent === undefined ? "" : ` · ${percent.toFixed(1)}%`}</span></div>`;
+    const pct = percent === undefined ? 0 : Math.max(0, Math.min(100, percent));
+    return `<div class="progress-line gallery-progress"><span class="progress-track" data-indeterminate="${percent === undefined}" data-paused="${Boolean(item.downloadPaused)}" style="--pct:${pct}%"><progress ${percent === undefined ? "" : `value="${percent}"`} max="100" aria-label="${e(`${gc("album")}: ${galleryPageProgress(item)}`)}"></progress></span><span>${e(galleryPageProgress(item))}${percent === undefined ? "" : ` · ${percent.toFixed(1)}%`}</span></div>`;
   }
   const p = progress(item);
-  return `<div class="progress-line">${item.status === "downloading" ? `<progress ${p === undefined ? "" : `value="${p}"`} max="100" aria-label="下載進度"></progress><span>${p === undefined ? "大小未知" : `${p.toFixed(1)}%`}</span>` : item.status === "waiting" ? `<span class="wait-clock-label">網站倒數</span><time data-until="${item.waitUntil || 0}">${countdown(item.waitUntil)}</time>` : ""}</div>`;
+  const pct = p === undefined ? 0 : Math.max(0, Math.min(100, p));
+  return `<div class="progress-line">${item.status === "downloading" ? `<span class="progress-track" data-indeterminate="${p === undefined}" data-paused="${Boolean(item.downloadPaused)}" style="--pct:${pct}%"><progress ${p === undefined ? "" : `value="${p}"`} max="100" aria-label="下載進度"></progress></span><span>${p === undefined ? "大小未知" : `${p.toFixed(1)}%`}</span>` : item.status === "waiting" ? `<span class="wait-clock-label">網站倒數</span><time data-until="${item.waitUntil || 0}">${countdown(item.waitUntil)}</time>` : ""}</div>`;
 }
 const canReconcile = (item?: QueueItem) =>
   !!item &&
@@ -388,17 +416,34 @@ function renderExtractionSettings() {
         : xc("helperMissing");
 }
 function reconcileHtml() {
-  const item = state.items.find((i) => i.id === state.activeId);
+  const item = reconcileTarget();
   if (!canReconcile(item)) return "";
   const choices = manualItemId === item!.id ? manualChoices : undefined;
+  const loading = manualLoadingItemId === item!.id;
   const ehArchive = !!ehArchiveFor(item);
-  return `<div class="panel-heading"><h2>核對已開始的下載</h2><button data-action="close-reconcile" class="icon-button" aria-label="收起核對下載">${icon("close")}</button></div><p>目前檔案：<strong data-raw>${e(item!.title || item!.sourceUrl)}</strong></p><p>${e(t(ehArchive ? "先在官方頁選擇原圖 ZIP、確認點數並開始下載。核對這裡的檔名、來源與時間後，可接續追蹤。" : "如果你已按過 Katfile 的「繼續免費下載」，請先核對 Chrome 裡的檔案、時間與容量，再確認這是同一筆。確認後只接續追蹤，不會重新下載。"))}</p><button data-action="find-downloads" ${manualLoading ? "disabled" : ""}>${manualLoading ? e(t("正在讀取…")) : e(t("讀取可核對的下載"))}</button>${choices ? (choices.length ? `<ul class="download-choices">${choices.map((d) => `<li><strong data-raw>${e(d.filename)}</strong><span data-raw>${e(d.host)} · ${e(new Date(d.startTime).toLocaleString(messageLanguage()))}</span><span>${t(d.state === "complete" ? "已完成" : "下載中")} · ${bytes(d.bytesReceived)}${d.totalBytes > 0 ? " / " + bytes(d.totalBytes) : " · " + t("大小未知")}</span><button class="secondary" data-action="adopt-download" data-download="${d.id}">確認這筆，接續追蹤</button></li>`).join("")}</ul>` : `<p role="status">${e(t(ehArchive ? "找不到符合條件的 E-Hentai ZIP 下載。請先在官方頁自行啟動 ZIP，完成後再讀取候選。" : "找不到符合檔名、時間與 Katfile 網域的下載。請先到 Chrome 核對，不要重新按下載。"))}</p>`) : ""}`;
+  return `<div class="panel-heading"><h2>核對已開始的下載</h2><button data-action="close-reconcile" class="icon-button" aria-label="收起核對下載">${icon("close")}</button></div><p>目前檔案：<strong data-raw>${e(item!.title || item!.sourceUrl)}</strong></p><p>${e(t(ehArchive ? "先在官方頁選擇原圖 ZIP、確認點數並開始下載。核對這裡的檔名、來源與時間後，可接續追蹤。" : "如果你已按過 Katfile 的「繼續免費下載」，請先核對 Chrome 裡的檔案、時間與容量，再確認這是同一筆。確認後只接續追蹤，不會重新下載。"))}</p><button data-action="find-downloads" ${loading ? "disabled" : ""}>${loading ? e(t("正在讀取…")) : e(t("讀取可核對的下載"))}</button>${choices ? (choices.length ? `<ul class="download-choices">${choices.map((d) => `<li><strong data-raw>${e(d.filename)}</strong><span data-raw>${e(d.host)} · ${e(new Date(d.startTime).toLocaleString(messageLanguage()))}</span><span>${t(d.state === "complete" ? "已完成" : "下載中")} · ${bytes(d.bytesReceived)}${d.totalBytes > 0 ? " / " + bytes(d.totalBytes) : " · " + t("大小未知")}</span><button class="secondary" data-action="adopt-download" data-download="${d.id}">確認這筆，接續追蹤</button></li>`).join("")}</ul>` : `<p role="status">${e(t(ehArchive ? "找不到符合條件的 E-Hentai ZIP 下載。請先在官方頁自行啟動 ZIP，完成後再讀取候選。" : "找不到符合檔名、時間與 Katfile 網域的下載。請先到 Chrome 核對，不要重新按下載。"))}</p>`) : ""}`;
 }
-function currentHtml(item?: QueueItem) {
-  if (!item)
-    return `<div class="no-current">${icon("list")}<span>目前沒有進行中的下載</span><span class="serial-note">一次一筆，依序下載</span></div>`;
-  const next = state.items.find(
-    (i) => i.status === "queued" && i.id !== item.id,
+function reconcileTarget(): QueueItem | undefined {
+  const id = reconcileTargetSpecified ? reconcileItemId : state.activeId;
+  const item = id === undefined ? undefined : state.items.find((entry) => entry.id === id);
+  return canReconcile(item) ? item : undefined;
+}
+const laneLabels: Record<QueueLane, string> = {
+  katfile: "Katfile",
+  ehentai: "E-Hentai",
+  hitomi: "Hitomi",
+  nhentai: "nhentai",
+  hentaifox: "HentaiFox",
+  nozomi: "Nozomi.la",
+  danbooru: "Danbooru",
+  gelbooru: "Gelbooru",
+  zerochan: "Zerochan",
+};
+const laneLabel = (lane: QueueLane) => laneLabels[lane];
+function currentItemHtml(item: QueueItem, external = false) {
+  const lane = queueLane(item);
+  const next = !external && state.items.find(
+    (i) => i.status === "queued" && queueLane(i) === lane && i.id !== item.id,
   );
   const group = extractionFor(item.id);
   const displayTitle = item.gallery?.title || item.title || item.sourceUrl;
@@ -411,16 +456,37 @@ function currentHtml(item?: QueueItem) {
             ? galleryMessage(item) || gc("album")
             : briefReason(item),
         );
-  return `<div class="current-heading"><span class="current-label">目前${item.gallery ? e(gc("album")) : ehArchive ? e(t("E-Hentai 官方 ZIP")) : "檔案"}</span><span class="status-tag ${item.status}">${e(statusText(item))}</span></div><div class="current-file">${icon("folder")}<strong data-raw title="${e(displayTitle)}">${e(displayTitle)}</strong></div>${meter(item)}${group ? `<div class="extraction-status ${group.status}">${e(extractionStatus(group))}${group.status === "failed" ? ` · ${e(extractionError(group.errorCode))}` : ""}</div>` : ""}${canReconcile(item) ? `<button data-action="reconcile" class="text-button">${e(t(ehArchive ? "核對已開始的 ZIP 下載" : "核對已開始的下載"))}</button>` : ""}<div class="transfer-meta"><span>${item.gallery && item.status === "downloading" ? `${e(galleryPageProgress(item))} · ${transfer}` : transfer}</span><span>${item.status === "downloading" && item.speed !== undefined ? bytes(item.speed) + "/s" : ""}</span></div>${item.status === "downloading" ? `<p class="download-remaining">${e(downloadRemaining(item))}</p>` : ""}${item.status === "downloading" ? '<button data-action="downloads" class="text-button">到 Chrome 管理這筆下載</button>' : item.gallery && item.status === "blocked" && (item.downloadId !== undefined || item.action?.kind === "download") ? `<button data-action="downloads" class="text-button">${e(t("核對下載狀態"))}</button>` : ""}${!item.gallery && !ehArchive && next ? `<div class="next-file">下一筆 <span data-raw>${e(next.title || next.sourceUrl)}</span></div>` : ""}`;
+  const helpAction = item.status === "verification" || item.status === "blocked"
+    ? `<button data-action="focus" data-item="${e(item.id)}" class="text-button">${icon("arrow")}${e(t(item.ehArchive ? "前往官方 ZIP 頁面" : item.status === "verification" ? "前往驗證" : "前往工作分頁"))}</button>`
+    : "";
+  return `<article class="current-lane" data-lane="${e(lane)}" data-status="${e(item.status)}"><div class="current-heading"><span class="current-label">${e(laneLabel(lane))} · ${item.gallery ? e(gc("album")) : ehArchive ? e(t("E-Hentai 官方 ZIP")) : "檔案"}</span><span class="status-tag ${item.status}">${e(statusText(item))}</span></div>${external ? `<p class="external-note">${e(getLocale(messageLanguage()).externalKatfileWait)}</p>` : ""}<div class="current-file">${icon("folder")}<strong data-raw title="${e(displayTitle)}">${e(displayTitle)}</strong></div>${external && !item.downloadId ? "" : meter(item)}${group ? `<div class="extraction-status ${group.status}">${e(extractionStatus(group))}${group.status === "failed" ? ` · ${e(extractionError(group.errorCode))}` : ""}</div>` : ""}${canReconcile(item) ? `<button data-item="${e(item.id)}" data-action="reconcile" class="text-button">${e(t(ehArchive ? "核對已開始的 ZIP 下載" : "核對已開始的下載"))}</button>` : ""}${external && !item.downloadId ? "" : `<div class="transfer-meta"><span>${item.gallery && item.status === "downloading" ? `${e(galleryPageProgress(item))} · ${transfer}` : transfer}</span><span>${item.status === "downloading" && item.speed !== undefined ? bytes(item.speed) + "/s" : ""}</span></div>`}${item.status === "downloading" ? `<p class="download-remaining">${e(downloadRemaining(item))}</p>` : ""}${item.status === "downloading" && (!external || item.downloadId !== undefined) ? `<button data-item="${e(item.id)}" data-action="downloads" class="text-button">到 Chrome 管理這筆下載</button>` : item.gallery && item.status === "blocked" && (item.downloadId !== undefined || item.action?.kind === "download") ? `<button data-item="${e(item.id)}" data-action="downloads" class="text-button">${e(t("核對下載狀態"))}</button>` : ""}${helpAction}${next ? `<div class="next-file">${e(getLocale(messageLanguage()).nextFilePrefix)} <span data-raw>${e(next.title || next.sourceUrl)}</span></div>` : ""}</article>`;
+}
+function currentHtml(items: QueueItem[], external?: QueueItem) {
+  const displayed = external ? [external, ...items] : items;
+  const paused = [...new Set(state.pausedLanes || [])];
+  const pausedHtml = paused.map((lane) => {
+    const locale = getLocale(messageLanguage());
+    const limitedItem = state.items.find((item) => queueLane(item) === lane && item.reason === "gallery_rate_limited");
+    const action = limitedItem
+      ? `<button class="secondary" data-action="retry" data-item="${e(limitedItem.id)}" ${pending ? "disabled" : ""}>${e(locale.retryRateLimitedItem)}</button>`
+      : `<button class="secondary" data-action="start" data-lane="${e(lane)}" ${pending ? "disabled" : ""}>${e(locale.resumeLane)}</button>`;
+    const notice = limitedItem ? locale.laneRateLimitedNotice : locale.lanePausedNotice;
+    return `<div class="lane-paused" data-lane="${e(lane)}" role="status"><strong>${e(laneLabel(lane))}</strong><span>${e(notice)}</span>${action}</div>`;
+  }).join("");
+  const activeHtml = displayed.length
+    ? displayed.map((item) => currentItemHtml(item, item.id.startsWith("external-"))).join("")
+    : `<div class="no-current">${icon("list")}<span>目前沒有進行中的下載</span><span class="serial-note">${e(getLocale(messageLanguage()).serialNote)}</span></div>`;
+  return pausedHtml + activeHtml;
 }
 function rowHtml(
   item: QueueItem,
   n: number,
+  isExecuting: boolean,
   firstQueued?: string,
   lastQueued?: string,
 ): string {
   const active =
-    state.activeId === item.id ||
+    isExecuting ||
     ["queued", "extracting"].includes(extractionFor(item.id)?.status || "");
   const removableGalleryBlock =
     !!item.gallery &&
@@ -441,7 +507,8 @@ function rowHtml(
       !item.ehArchive &&
       item.status === "blocked" &&
       item.action?.kind !== "download" &&
-      item.downloadId === undefined);
+      item.downloadId === undefined) ||
+    (item.status === "blocked" && item.reason === "gallery_rate_limited");
   const group = extractionFor(item.id);
   const removeLabel =
     group && group.status !== "complete"
@@ -462,7 +529,7 @@ function rowHtml(
       : item.status === "waiting"
         ? briefReason(item)
         : item.reason || "katfile.biz";
-  return `<article class="queue-row ${selected === item.id ? "is-selected" : ""}" data-id="${item.id}"><button class="file-select" data-select="${item.id}" aria-expanded="${selected === item.id}"><span class="row-number">${item.status === "complete" ? icon("check") : String(n + 1).padStart(2, "0")}</span><span class="file-icon">${icon("folder")}</span><span class="file-info"><strong data-raw title="${e(displayTitle)}">${e(displayTitle)}</strong><small>${e(secondary)}${group ? ` · ${e(extractionStatus(group))}` : ""}</small></span><span class="status-tag ${item.status}">${e(statusText(item))}</span></button><div class="row-actions">${item.status === "queued" ? `<button data-item="${item.id}" data-action="up" aria-label="往前移" title="往前移（Alt + ↑）" aria-keyshortcuts="Alt+ArrowUp" ${item.id === firstQueued ? "disabled" : ""}>${icon("up")}</button><button data-item="${item.id}" data-action="down" aria-label="往後移" title="往後移（Alt + ↓）" aria-keyshortcuts="Alt+ArrowDown" ${item.id === lastQueued ? "disabled" : ""}>${icon("down")}</button>` : ""}${retryable ? `<button data-item="${item.id}" data-action="retry" aria-label="${e(t(readerTabRetryable ? "使用這本的作品分頁重試" : "重新排隊"))}" title="${e(t(readerTabRetryable ? "使用這本的作品分頁重試" : "重新排隊"))}" ${pending ? "disabled" : ""}>${icon("retry")}</button>` : ""}${item.status === "complete" ? `<button data-item="${item.id}" data-action="show-file" aria-label="在資料夾顯示">${icon("folder")}</button>` : ""}${!active || removableGalleryBlock || removableSourceBlock ? `<button data-item="${item.id}" data-action="remove" aria-label="${e(removeLabel)}" title="${e(removeLabel)}">${icon("trash")}</button>` : ""}</div></article>`;
+  return `<article class="queue-row ${selected === item.id ? "is-selected" : ""}" data-id="${item.id}"><button class="file-select" data-select="${item.id}" aria-expanded="${selected === item.id}"><span class="row-number">${item.status === "complete" ? icon("check") : String(n + 1).padStart(2, "0")}</span><span class="file-icon">${icon("folder")}</span><span class="file-info"><strong data-raw title="${e(displayTitle)}">${e(displayTitle)}</strong><small>${e(laneLabel(queueLane(item)))} · ${e(secondary)}${group ? ` · ${e(extractionStatus(group))}` : ""}</small></span><span class="status-tag ${item.status}">${e(statusText(item))}</span></button><div class="row-actions">${item.status === "queued" ? `<button data-item="${item.id}" data-action="up" aria-label="往前移" title="往前移（Alt + ↑）" aria-keyshortcuts="Alt+ArrowUp" ${item.id === firstQueued ? "disabled" : ""}>${icon("up")}</button><button data-item="${item.id}" data-action="down" aria-label="往後移" title="往後移（Alt + ↓）" aria-keyshortcuts="Alt+ArrowDown" ${item.id === lastQueued ? "disabled" : ""}>${icon("down")}</button>` : ""}${retryable ? `<button data-item="${item.id}" data-action="retry" aria-label="${e(t(readerTabRetryable ? "使用這本的作品分頁重試" : "重新排隊"))}" title="${e(t(readerTabRetryable ? "使用這本的作品分頁重試" : "重新排隊"))}" ${pending ? "disabled" : ""}>${icon("retry")}</button>` : ""}${item.status === "complete" ? `<button data-item="${item.id}" data-action="show-file" aria-label="在資料夾顯示">${icon("folder")}</button>` : ""}${!active || removableGalleryBlock || removableSourceBlock ? `<button data-item="${item.id}" data-action="remove" aria-label="${e(removeLabel)}" title="${e(removeLabel)}">${icon("trash")}</button>` : ""}</div></article>`;
 }
 function detailsHtml(item?: QueueItem) {
   if (!item)
@@ -529,6 +596,7 @@ function render() {
   document.querySelector<HTMLElement>("#first-promise")!.hidden =
     popup || state.items.length > 0 || settingsOpen || reconcileOpen;
   document.body.dataset.empty = String(state.items.length === 0);
+  document.body.dataset.running = String(state.running);
   const ehImporting = popup && ehImportOpen;
   document.body.dataset.panel = ehImporting
     ? "ehentai-import"
@@ -544,7 +612,10 @@ function render() {
     state.settings.reducedMotion,
   );
   const info = summary(state),
-    active = state.items.find((i) => i.id === state.activeId);
+    activeItems = activeQueueItems(state),
+    active = activeItems[0],
+    activeIds = new Set(activeItems.map((item) => item.id)),
+    katfile = activeItems.find((item) => queueLane(item) === "katfile");
   // 只公告離散狀態或目前檔案切換；每秒取樣與倒數不重複打斷讀屏。
   const provider = state.items.some((item) => item.gallery)
     ? gc("siteLabel")
@@ -554,23 +625,25 @@ function render() {
   const announcementKey = JSON.stringify([
     messageLanguage(),
     state.running,
-    active?.id,
-    active?.status,
+    activeItems.map((item) => [
+      item.id,
+      item.status,
+      item.gallery?.completed,
+      item.gallery?.archive?.staged,
+      item.gallery?.archive?.phase,
+    ]),
+    state.externalDownloadId,
+    state.externalWaitReason,
     info.title,
-    active?.gallery?.completed,
-    active?.gallery?.archive?.staged,
-    active?.gallery?.archive?.phase,
   ]);
   if (announcementKey !== lastAnnouncedStatus) {
     lastAnnouncedStatus = announcementKey;
     document.querySelector("#status-announcement")!.textContent =
       t(info.title) +
-      (active
-        ? " " +
-          (active.title || active.sourceUrl) +
-          "，" +
-          t(labels[active.status]) +
-          (active.gallery ? " " + galleryPageProgress(active) : "")
+      (activeItems.length
+        ? " " + activeItems.map((item) =>
+            `${laneLabel(queueLane(item))}：${item.title || item.sourceUrl}，${t(labels[item.status])}${item.gallery ? " " + galleryPageProgress(item) : ""}`,
+          ).join("；")
         : "");
   }
   document.querySelector("#status-title")!.textContent = !state.items.length
@@ -636,28 +709,33 @@ function render() {
     b.disabled =
       pending || (!active && !hasPendingWork && b.dataset.action === "start");
   });
-  const displayed =
-    state.externalDownloadId !== undefined &&
-    state.externalWaitReason &&
-    state.externalTransfer
+  const externalTracked =
+    state.externalDownloadId !== undefined && !!state.externalTransfer;
+  const external =
+    (state.externalWaitReason ||
+      externalTracked)
       ? {
-          id: `external-${state.externalDownloadId}`,
+          id: `external-${state.externalDownloadId ?? "katfile"}`,
           sourceUrl: "",
-          status: "downloading" as const,
+          title: getLocale(messageLanguage()).externalKatfileWait,
+          status: externalTracked ? "downloading" as const : "waiting" as const,
+          downloadId: externalTracked ? state.externalDownloadId : undefined,
           createdAt: 0,
           updatedAt: 0,
           events: [],
-          ...state.externalTransfer,
+          ...(externalTracked ? state.externalTransfer : {}),
         }
-      : active;
+      : undefined;
+  const displayedItems = [...activeItems, ...(external ? [external] : [])];
+  const hasLaneStatus = displayedItems.length > 0 || !!state.pausedLanes?.length;
   document.querySelector<HTMLElement>("#current")!.dataset.status =
-    displayed?.status || "empty";
-  document.querySelector<HTMLElement>("#current")!.hidden = ehImporting || !displayed;
+    displayedItems[0]?.status || "empty";
+  document.querySelector<HTMLElement>("#current")!.hidden = ehImporting || !hasLaneStatus;
   html(
     document.querySelector("#current")!,
-    currentHtml(displayed) +
-      (pendingDownloadMatch(active) && state.externalDownloadId !== undefined
-        ? `<button class="text-button" data-action="confirm-external" data-item="${e(active!.id)}" data-download="${state.externalDownloadId}">${e(t("確認是同一筆下載，接續追蹤"))}</button>`
+    currentHtml(activeItems, external) +
+      (katfile && pendingDownloadMatch(katfile) && state.externalDownloadId !== undefined
+        ? `<button class="text-button" data-action="confirm-external" data-item="${e(katfile.id)}" data-download="${state.externalDownloadId}">${e(t("確認是同一筆下載，接續追蹤"))}</button>`
         : ""),
   );
   const queue = state.items.filter(
@@ -677,9 +755,11 @@ function render() {
     ["nav-count", queue.length],
     ["attention-count", attention.length],
     ["complete-count", completed.length],
-  ].forEach(
-    ([id, n]) => (document.getElementById(String(id))!.textContent = String(n)),
-  );
+  ].forEach(([id, n]) => {
+    const badge = document.getElementById(String(id))!;
+    badge.textContent = String(n);
+    badge.dataset.count = String(n);
+  });
   const items =
     filter === "attention"
       ? attention
@@ -690,9 +770,19 @@ function render() {
     document.querySelector("#list-title")!,
     `${filter === "queue" ? "下載佇列" : filter === "attention" ? "待處理" : "已完成"} <span>${items.length}</span>`,
   );
-  const movable = queue.filter((item) => item.status === "queued");
+  const moveBounds = new Map<QueueLane, { first: string; last: string }>();
+  for (const item of queue) {
+    if (item.status !== "queued") continue;
+    const lane = queueLane(item);
+    const bounds = moveBounds.get(lane);
+    if (bounds) bounds.last = item.id;
+    else moveBounds.set(lane, { first: item.id, last: item.id });
+  }
   const rows = items.length
-    ? `<div class="list-caption"><span>檔案名稱</span><span>狀態與操作</span></div>${items.map((item, index) => rowHtml(item, index, movable[0]?.id, movable[movable.length - 1]?.id) + (narrow.matches && selected === item.id ? `<section class="inline-details details">${detailsHtml(item)}</section>` : "")).join("")}`
+    ? `<div class="list-caption"><span>檔案名稱</span><span>狀態與操作</span></div>${items.map((item, index) => {
+        const movable = item.status === "queued" ? moveBounds.get(queueLane(item)) : undefined;
+        return rowHtml(item, index, activeIds.has(item.id), movable?.first, movable?.last) + (narrow.matches && selected === item.id ? `<section class="inline-details details">${detailsHtml(item)}</section>` : "");
+      }).join("")}`
     : `<div class="empty-state">${icon(filter === "complete" ? "check" : filter === "attention" ? "alert" : "list")}<h3>${filter === "queue" ? "還沒有要排隊的檔案" : filter === "attention" ? "目前沒有需要你處理的項目" : "這裡會收好完成的下載"}</h3><p>${filter === "queue" ? e(gc("addHint")) : filter === "attention" ? "失效或中斷的項目會保留在這裡。" : "檔案由 Chrome 儲存，貓貓只保留處理紀錄。"}</p>${filter === "queue" ? btn("plus", "加入第一批網址", "add", "secondary") : ""}</div>`;
   if (rows !== lastRows) {
     html(document.querySelector("#queue-list")!, rows);
@@ -728,7 +818,7 @@ function render() {
   if (addOpen) updatePreview();
   const reconcilePanel =
     document.querySelector<HTMLElement>("#reconcile-panel")!;
-  reconcilePanel.hidden = !reconcileOpen || !canReconcile(active);
+  reconcilePanel.hidden = !reconcileOpen || !reconcileTarget();
   html(reconcilePanel, reconcileHtml());
   const notifications =
       document.querySelector<HTMLInputElement>("#notifications")!,
@@ -794,29 +884,50 @@ async function execute(command: Command) {
   }
 }
 async function loadManualDownloads() {
-  const item = state.items.find((i) => i.id === state.activeId);
-  if (!canReconcile(item) || manualLoading) return;
+  const item = reconcileTarget();
+  if (!item || manualLoadingItemId === item.id) return;
+  const targetId = item.id;
+  const generation = ++manualLookupGeneration;
   manualLoading = true;
-  manualItemId = item!.id;
+  manualLoadingItemId = targetId;
+  manualItemId = targetId;
+  manualChoices = undefined;
   render();
   try {
-    const result = await findDownloads(item!.id);
+    const result = await findDownloads(targetId);
+    if (generation !== manualLookupGeneration) return;
     if (result.ok) manualChoices = result.downloads || [];
     else toast(result.error || "無法核對下載");
   } finally {
-    manualLoading = false;
-    render();
+    if (generation === manualLookupGeneration) {
+      manualLoading = false;
+      manualLoadingItemId = undefined;
+      render();
+    }
   }
 }
 async function confirmManualDownload(downloadId: number) {
-  const item = state.items.find((i) => i.id === state.activeId);
-  if (!canReconcile(item)) return;
-  if (!(await execute({ kind: "adopt-download", id: item!.id, downloadId })))
+  const item = reconcileTarget();
+  if (!item) return;
+  const targetId = item.id;
+  const session = reconcilePanelSession;
+  // The legacy hash follows the active item until the user confirms a target.
+  reconcileItemId = targetId;
+  reconcileTargetSpecified = true;
+  if (!(await execute({ kind: "adopt-download", id: targetId, downloadId })))
     return;
-  const linked = state.items.find((i) => i.id === item!.id);
-  if (linked?.downloadId === downloadId) {
+  const linked = state.items.find((i) => i.id === targetId);
+  if (
+    linked?.downloadId === downloadId &&
+    session === reconcilePanelSession &&
+    reconcileOpen &&
+    reconcileItemId === targetId
+  ) {
     reconcileOpen = false;
-    manualChoices = undefined;
+    reconcilePanelSession++;
+    invalidateManualLookup();
+    reconcileTargetSpecified = false;
+    reconcileItemId = undefined;
     toast(
       linked.status === "blocked"
         ? "已連結下載，但 Chrome 仍需要你檢查。"
@@ -1066,6 +1177,10 @@ function hasGalleryPreview(): boolean {
   );
 }
 function openPanel(panel: "add" | "settings" | "reconcile") {
+  if (panel !== "reconcile" && reconcileOpen) {
+    reconcilePanelSession++;
+    invalidateManualLookup();
+  }
   if (panel !== "add") clearSourceTabs();
   if (panel === "add") {
     const readerMode = document.querySelector<HTMLInputElement>(
@@ -1089,6 +1204,13 @@ function openPanel(panel: "add" | "settings" | "reconcile") {
     .querySelector(`#${panel === "reconcile" ? "reconcile" : panel}-panel`)
     ?.scrollIntoView?.({ block: "nearest" });
 }
+function invalidateManualLookup(): void {
+  manualLookupGeneration++;
+  manualLoading = false;
+  manualLoadingItemId = undefined;
+  manualChoices = undefined;
+  manualItemId = undefined;
+}
 async function copyIntroduction() {
   const button = document.querySelector<HTMLButtonElement>(
     '[data-action="copy-intro"]',
@@ -1108,11 +1230,14 @@ async function copyIntroduction() {
 }
 async function moveItem(id: string, direction: -1 | 1) {
   if (pending) return;
-  const queued = state.items.filter((item) => item.status === "queued");
+  const moved = state.items.find((item) => item.id === id);
+  if (!moved) return;
+  const lane = queueLane(moved);
+  const queued = state.items.filter((item) => item.status === "queued" && queueLane(item) === lane);
   const before = queued.findIndex((item) => item.id === id);
   if (before < 0 || !queued[before + direction]) return;
   if (!(await execute({ kind: "move", id, direction }))) return;
-  const next = state.items.filter((item) => item.status === "queued");
+  const next = state.items.filter((item) => item.status === "queued" && queueLane(item) === lane);
   const position = next.findIndex((item) => item.id === id);
   if (position < 0 || position === before) return;
   const control = [
@@ -1271,12 +1396,20 @@ app.addEventListener("click", (event) => {
       });
     }
   } else if (action === "reconcile") {
-    if (popup) void execute({ kind: "open-manager", section: "reconcile" });
+    reconcilePanelSession++;
+    invalidateManualLookup();
+    reconcileItemId = id;
+    reconcileTargetSpecified = true;
+    if (popup) void execute({ kind: "open-manager", section: "reconcile", itemId: id });
     else {
       openPanel("reconcile");
     }
   } else if (action === "close-reconcile") {
     reconcileOpen = false;
+    reconcilePanelSession++;
+    invalidateManualLookup();
+    reconcileTargetSpecified = false;
+    reconcileItemId = undefined;
     render();
     document
       .querySelector<HTMLButtonElement>('#current [data-action="reconcile"]')
@@ -1580,9 +1713,14 @@ window.addEventListener("pagehide", () => clearInterval(refreshTimer), {
   once: true,
 });
 window.addEventListener("hashchange", () => {
+  const target = reconcileHashTarget(location.hash);
+  reconcilePanelSession++;
+  invalidateManualLookup();
   addOpen = location.hash === "#add";
   settingsOpen = location.hash === "#settings";
-  reconcileOpen = location.hash === "#reconcile";
+  reconcileOpen = target.open;
+  reconcileItemId = target.itemId;
+  reconcileTargetSpecified = target.specified;
   if (!addOpen) clearSourceTabs();
   render();
 });

@@ -2,7 +2,7 @@
 # Project
 
 - Project: QueueCat
-- Goal: 圖庫下載、下載恢復與 main 原始碼交付
+- Goal: 分站排隊與 8 GiB ZIP64 原始碼交付
 - Cycle: Unassigned
 - Labels: mission-center
 - Activity log:

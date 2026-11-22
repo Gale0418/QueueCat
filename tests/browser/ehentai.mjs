@@ -220,6 +220,11 @@ try {
     assert.equal(reply?.ok, true, `QC_GET failed: ${reply?.error || "unknown"}`);
     return reply.state;
   };
+  // activeId is only a compatibility view once multiple site lanes can run.
+  // Keep this archive workflow assertion scoped to its own lane, while still
+  // accepting an older extension build that has no activeIds map.
+  const ehentaiActiveId = (current) =>
+    current.activeIds ? current.activeIds.ehentai : current.activeId;
   const command = async (value) => manager.evaluate((command) => chrome.runtime.sendMessage({ type: "QC_COMMAND", command }), value);
 
   const listingPage = await context.newPage();
@@ -293,7 +298,7 @@ try {
     const item = current.items.find((entry) => entry.id === itemIds[0]);
     assert.ok(item);
     assert.equal(item.status, "verification");
-    assert.equal(current.activeId, itemIds[0]);
+    assert.equal(ehentaiActiveId(current), itemIds[0]);
     assert.ok(item.ehArchive?.openedAt);
     const page = context.pages().find((entry) => entry.url() === archiveUrl(works[0]));
     if (!page) throw new Error("first archiver page has not opened");
@@ -320,7 +325,7 @@ try {
   }, "wrong-token same-name ZIP download");
   await record("same-name ZIP from a different archiver gid and token is not adopted", async () => {
     const current = await state();
-    assert.equal(current.activeId, itemIds[0]);
+    assert.equal(ehentaiActiveId(current), itemIds[0]);
     assert.equal(current.items[0].status, "verification");
     assert.equal(current.items[0].downloadId, undefined);
     return { chromeDownloadId: wrongDownload.id, filename: path.basename(wrongDownload.filename), queueDownloadId: current.items[0].downloadId, request: requests.at(-1) };
@@ -365,7 +370,7 @@ try {
 
   const secondArchive = await eventually(async () => {
     const current = await state();
-    assert.equal(current.activeId, itemIds[1]);
+    assert.equal(ehentaiActiveId(current), itemIds[1]);
     const item = current.items.find((entry) => entry.id === itemIds[1]);
     assert.equal(item.status, "verification");
     assert.ok(item.ehArchive?.openedAt);
@@ -383,7 +388,7 @@ try {
   const secondUnmatched = await eventually(async () => {
     const current = await state();
     const item = current.items.find((entry) => entry.id === itemIds[1]);
-    assert.equal(current.activeId, itemIds[1]);
+    assert.equal(ehentaiActiveId(current), itemIds[1]);
     assert.ok(["verification", "blocked"].includes(item.status));
     assert.equal(item.downloadId, undefined);
     const downloads = await manager.evaluate(() => chrome.downloads.search({}));
@@ -414,6 +419,8 @@ try {
     assert.ok(Date.parse(eligible.startTime) >= secondUnmatched.item.ehArchive.openedAt);
     assert.equal(eligible.state, "complete");
     await choice.click();
+    await manager.locator("#toast").getByText("已連結 Chrome 下載，貓貓會接著追蹤。", { exact: true }).waitFor({ state: "visible" });
+    await manager.locator("#reconcile-panel").waitFor({ state: "hidden" });
     const linked = await eventually(async () => {
       const current = await state();
       const item = current.items.find((entry) => entry.id === itemIds[1]);
@@ -724,7 +731,7 @@ try {
     assert.equal(warningItem.reason, "gallery_content_warning");
     assert.equal(warningItem.gallery?.completed, 0);
     assert.equal(warningItem.downloadId, undefined);
-    assert.equal(current.activeId, warningIds.nextId, "blocked AIR warning should release activeId to the next item");
+    assert.equal(ehentaiActiveId(current), warningIds.nextId, "blocked AIR warning should release the E-Hentai lane to the next item");
     assert.equal(nextItem.status, "verification", "queue should advance to the following official archive item");
     assert.ok(nextItem.ehArchive?.openedAt);
     const nextPage = context.pages().find((entry) => entry.url() === archiveUrl(afterWarningWork));

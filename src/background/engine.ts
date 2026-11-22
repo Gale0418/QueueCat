@@ -3,6 +3,7 @@ import {
   isRetryableChromeError,
 } from "../shared/automatic-retry";
 import { canRetryEhentaiReaderInTab } from "../shared/ehentai-reader-retry";
+import { activeQueueItems, queueLane, type QueueLane } from "../shared/queue-lanes";
 import {
   initialState,
   STORAGE_KEY,
@@ -113,7 +114,7 @@ export interface EnginePorts {
         total: number;
         hashes: string[];
         names: string[];
-      }): Promise<{ url: string; bytes: number }>;
+      }, stagedBytes?: number): Promise<{ url: string; bytes: number }>;
       cleanup(key: string): Promise<void>;
     };
   };
@@ -177,10 +178,11 @@ export class QueueEngine {
   private galleryControlRequested = 0;
   private galleryControlApplied = 0;
   private galleryPreparations = new Set<string>();
-  private ehentaiManifestRequest?: AbortController;
+  private manifestRequests = new Map<string, AbortController>();
   private state?: AppState;
-  private lastSample?: { at: number; bytes: number; id: number };
+  private transferSamples = new Map<number, { at: number; bytes: number }>();
   private unknownSince = new Map<string, number>();
+  private pumping = false;
 
   constructor(private readonly p: EnginePorts) {}
 
@@ -224,6 +226,12 @@ export class QueueEngine {
               }),
             }
           : initialState();
+      if (next.activeId !== undefined && !next.activeIds) {
+        const legacy = next.items.find((item) => item.id === next.activeId && !isTerminal(item.status));
+        next.activeIds = legacy ? { [queueLane(legacy)]: legacy.id } : undefined;
+        next.activeId = legacy?.id;
+        migrated = true;
+      }
       // 先持久化才更新快取；保存失敗時下次載入仍會重試遷移。
       if (migrated) await this.p.storage.set({ [STORAGE_KEY]: next });
       this.state = next;
@@ -235,21 +243,60 @@ export class QueueEngine {
     this.state = structuredClone(s);
     await this.updateBadge(s);
   }
+  private active(s: AppState, lane: QueueLane): QueueItem | undefined {
+    const id = s.activeIds?.[lane];
+    return id === undefined ? undefined : s.items.find((item) => item.id === id);
+  }
+  private isActive(s: AppState, item: QueueItem): boolean {
+    return s.activeIds?.[queueLane(item)] === item.id;
+  }
+  private activate(s: AppState, item: QueueItem): void {
+    s.activeIds ??= {};
+    s.activeIds[queueLane(item)] = item.id;
+    s.activeId = activeQueueItems(s)[0]?.id;
+  }
+  private deactivate(s: AppState, item: QueueItem): void {
+    if (!s.activeIds || !this.isActive(s, item)) return;
+    delete s.activeIds[queueLane(item)];
+    s.activeId = activeQueueItems(s)[0]?.id;
+    if (s.activeId === undefined) s.activeIds = undefined;
+  }
+  private pauseLane(s: AppState, lane: QueueLane): void {
+    if (!s.pausedLanes?.includes(lane)) s.pausedLanes = [...(s.pausedLanes || []), lane];
+  }
+  private updateTransferSpeed(d: DownloadRecord): number | undefined {
+    const now = this.p.now();
+    const sample = this.transferSamples.get(d.id);
+    if (d.state === "in_progress") this.transferSamples.set(d.id, { at: now, bytes: d.bytesReceived });
+    else this.transferSamples.delete(d.id);
+    if (sample && now > sample.at)
+      return Math.max(0, ((d.bytesReceived - sample.bytes) * 1000) / (now - sample.at));
+    return undefined;
+  }
+  private forgetExternalTransfer(s: AppState, nextId?: number): void {
+    const previousId = s.externalDownloadId;
+    if (
+      previousId !== undefined &&
+      previousId !== nextId &&
+      !s.items.some((item) => item.downloadId === previousId)
+    )
+      this.transferSamples.delete(previousId);
+  }
   private async updateBadge(s: AppState): Promise<void> {
-    const item = s.items.find((x) => x.id === s.activeId);
+    const active = activeQueueItems(s);
     const remaining = s.items.filter(
       (x) => !["complete", "failed"].includes(x.status),
     ).length;
     let text = remaining > 99 ? "99+" : remaining ? String(remaining) : "";
     let color = "#8273a8";
     if (
-      item?.status === "verification" ||
-      item?.status === "blocked" ||
+      active.some((item) => item.status === "verification" || item.status === "blocked") ||
+      s.pausedLanes?.length ||
       s.extractions?.some((g) => g.status === "failed" || !!g.errorCode)
     ) {
       text = "!";
       color = "#bd6158";
-    } else if (item?.status === "waiting") {
+    } else if (active.some((item) => item.status === "waiting")) {
       color = "#b18843";
     }
     try {
@@ -398,10 +445,14 @@ export class QueueEngine {
       )
     )
       return "gallery_archive_missing";
-    if (/gallery_archive_quota|quota/.test(details))
-      return "gallery_archive_limit";
+    if (details.includes("gallery_archive_storage_full"))
+      return "gallery_archive_storage_full";
+    if (details.includes("gallery_archive_size_limit"))
+      return "gallery_archive_size_limit";
+    if (details.includes("gallery_archive_quota"))
+      return "gallery_archive_quota";
     if (details.includes("gallery_archive_limit"))
-      return "gallery_archive_limit";
+      return "gallery_archive_failed";
     if (details.includes("gallery_archive_failed"))
       return "gallery_archive_failed";
     if (details.includes("gallery_archive_missing"))
@@ -567,9 +618,9 @@ export class QueueEngine {
         ? "blocked"
         : "failed";
     item.reason = reason;
-    if (reason === "gallery_rate_limited") s.running = false;
+    if (reason === "gallery_rate_limited") this.pauseLane(s, queueLane(item));
     this.event(item, item.status === "blocked" ? `已暫停：${reason}` : `圖庫下載失敗：${reason}`);
-    if (s.activeId === item.id) s.activeId = undefined;
+    this.deactivate(s, item);
     await this.save(s);
     if (continueQueue && s.running) await this.pump(s);
   }
@@ -582,9 +633,10 @@ export class QueueEngine {
     await this.failGallery(s, item, reason, false);
     if (canContinue && this.galleryArchiveControlCurrent(s)) await this.pump(s);
   }
-  private async prepareEhentaiManifest(
+  private async prepareGalleryManifest(
     id: string,
     galleryId: string,
+    site: GallerySite,
     url: string,
     controller: AbortController,
     allowReaderTab?: true,
@@ -593,9 +645,13 @@ export class QueueEngine {
     const gallery = this.p.gallery!;
     let result: ManifestResult;
     let usedTab = readerTab;
-    const load = () => usedTab
-      ? gallery.load(galleryId, url, controller.signal, usedTab)
-      : gallery.load(galleryId, url, controller.signal);
+    const load = () => {
+      if (site === "hitomi") return gallery.load(galleryId);
+      if (site !== "ehentai") return gallery.load(galleryId, url);
+      return usedTab
+        ? gallery.load(galleryId, url, controller.signal, usedTab)
+        : gallery.load(galleryId, url, controller.signal);
+    };
     try {
       try {
         result = { manifest: await load() };
@@ -610,10 +666,14 @@ export class QueueEngine {
     }
     await this.serial(async () => {
       this.galleryPreparations.delete(id);
-      this.ehentaiManifestRequest = undefined;
+      this.manifestRequests.delete(id);
       const s = await this.load();
       const item = s.items.find((candidate) => candidate.id === id);
-      if (!item || s.activeId !== id || item.status !== "preparing") return;
+      if (!item || !this.isActive(s, item) || item.status !== "preparing") return;
+      if ("error" in result && this.galleryArchiveFailureCode(result.error) === "gallery_rate_limited") {
+        await this.failGallery(s, item, "gallery_rate_limited");
+        return;
+      }
       if (controller.signal.aborted || !this.galleryArchiveControlCurrent(s)) {
         await this.suspendGalleryArchive(s, item);
         if (this.galleryArchiveControlCurrent(s)) await this.pump(s);
@@ -627,7 +687,7 @@ export class QueueEngine {
         return;
       }
       await this.startGalleryPage(s, item, false);
-    }).catch((error) => console.error("QueueCat E-Hentai manifest callback", error));
+    }).catch((error) => console.error("QueueCat gallery manifest callback", error));
   }
   private async startGalleryPage(
     s: AppState,
@@ -640,7 +700,7 @@ export class QueueEngine {
       !gallery ||
       this.galleryPreparations.has(item.id) ||
       !s.running ||
-      (s.activeId !== undefined && s.activeId !== item.id) ||
+      (this.active(s, queueLane(item)) !== undefined && !this.isActive(s, item)) ||
       item.downloadId !== undefined ||
       ["blocked", "failed", "complete"].includes(item.status)
     )
@@ -649,22 +709,26 @@ export class QueueEngine {
       await this.recoverGalleryHandoff(s, item);
       return;
     }
-    s.activeId = item.id;
+    this.activate(s, item);
     if (revalidate || !gallery.images) {
       item.status = "preparing";
       await this.save(s);
       const source = parseGallerySource(item.sourceUrl);
-      if (source?.site === "ehentai" && source.id === gallery.id && this.p.gallery) {
+      if (
+        source && source.id === gallery.id && this.p.gallery &&
+        source.site !== "nhentai" &&
+        (source.site === "ehentai" || gallery.output === "zip")
+      ) {
         await this.arm(s);
         if (this.galleryPauseRequested(s, pauseEpoch)) {
           await this.suspendGalleryArchive(s, item);
           return;
         }
         const controller = new AbortController();
-        this.ehentaiManifestRequest = controller;
+        this.manifestRequests.set(item.id, controller);
         this.galleryPreparations.add(item.id);
-        void this.prepareEhentaiManifest(
-          item.id, gallery.id, source.url, controller, gallery.allowReaderTab, gallery.readerTab,
+        void this.prepareGalleryManifest(
+          item.id, gallery.id, source.site, source.url, controller, gallery.allowReaderTab, gallery.readerTab,
         );
         return;
       }
@@ -677,8 +741,7 @@ export class QueueEngine {
     }
     if (gallery.output === "zip") {
       if (this.pauseEpoch !== pauseEpoch || !s.running) {
-        s.running = false;
-        s.activeId = undefined;
+        this.deactivate(s, item);
         item.status = "queued";
         await this.save(s);
         return;
@@ -690,7 +753,7 @@ export class QueueEngine {
       item.status = "complete";
       item.reason = undefined;
       gallery.images = undefined;
-      s.activeId = undefined;
+      this.deactivate(s, item);
       this.event(item, "圖庫全部下載完成");
       await this.save(s);
       if (s.running) await this.pump(s);
@@ -709,7 +772,9 @@ export class QueueEngine {
       await this.failGallery(
         s,
         item,
-        `無法取得第 ${gallery.completed + 1} 張圖片網址：${this.message(error)}`,
+        this.galleryArchiveFailureCode(error) === "gallery_rate_limited"
+          ? "gallery_rate_limited"
+          : `無法取得第 ${gallery.completed + 1} 張圖片網址：${this.message(error)}`,
       );
       return;
     }
@@ -718,8 +783,7 @@ export class QueueEngine {
       return;
     }
     if (this.pauseEpoch !== pauseEpoch) {
-      s.running = false;
-      s.activeId = undefined;
+      this.deactivate(s, item);
       item.status = "queued";
       await this.save(s);
       return;
@@ -730,7 +794,7 @@ export class QueueEngine {
       item.status = "preparing";
       await this.save(s);
       this.galleryPreparations.add(item.id);
-      const finish = (downloadUrl?: string) =>
+      const finish = (downloadUrl?: string, error?: unknown) =>
         this.serial(async () => {
           this.galleryPreparations.delete(item.id);
           const current = await this.load();
@@ -741,7 +805,7 @@ export class QueueEngine {
             target?.gallery?.images?.[target.gallery.completed];
           if (
             !target ||
-            current.activeId !== item.id ||
+            !this.isActive(current, target) ||
             target.status !== "preparing" ||
             !currentImage ||
             !this.validGalleryImageUrl(url, currentImage)
@@ -758,14 +822,15 @@ export class QueueEngine {
                 ?.release?.(downloadUrl)
                 .catch(() => undefined);
             target.status = "queued";
-            current.activeId = undefined;
+            this.deactivate(current, target);
             await this.save(current);
             // A later explicit start may already be queued behind the pause.
             if (current.running) await this.pump(current);
             return;
           }
           if (!downloadUrl) {
-            await this.failGallery(current, target, "gallery_request_failed");
+            const limited = this.galleryArchiveFailureCode(error) === "gallery_rate_limited";
+            await this.failGallery(current, target, limited ? "gallery_rate_limited" : "gallery_request_failed");
             return;
           }
           await this.handoffGalleryImage(
@@ -780,7 +845,7 @@ export class QueueEngine {
         .prepare(url)
         .then(
           (downloadUrl) => finish(downloadUrl),
-          () => finish(),
+          (error) => finish(undefined, error),
         )
         .catch((error) =>
           console.error("QueueCat gallery preparation callback", error),
@@ -818,7 +883,7 @@ export class QueueEngine {
     item: QueueItem,
     clearAction = false,
   ): Promise<void> {
-    if (s.activeId === item.id) s.activeId = undefined;
+    this.deactivate(s, item);
     item.status = "queued";
     if (clearAction) item.action = undefined;
     await this.save(s);
@@ -867,7 +932,7 @@ export class QueueEngine {
       bytes: 0,
       phase: "collecting",
     };
-    s.activeId = item.id;
+    this.activate(s, item);
     if (gallery.archive.staged === total) {
       gallery.archive.phase = "packing";
       item.status = "preparing";
@@ -877,7 +942,7 @@ export class QueueEngine {
         return;
       }
       this.galleryPreparations.add(item.id);
-      void this.packGalleryArchive(item.id, fingerprint, images);
+      void this.packGalleryArchive(item.id, fingerprint, images, gallery.archive.bytes);
       return;
     }
     const index = gallery.archive.staged;
@@ -978,7 +1043,7 @@ export class QueueEngine {
         !target ||
         !archive ||
         archive.fingerprint !== fingerprint ||
-        current.activeId !== itemId ||
+        !this.isActive(current, target) ||
         target.status !== "preparing" ||
         target.gallery?.images?.[index]?.hash !== image.hash ||
         !target.gallery?.title ||
@@ -1031,6 +1096,7 @@ export class QueueEngine {
     itemId: string,
     fingerprint: string,
     images: GalleryImage[],
+    stagedBytes: number,
   ): Promise<void> {
     let result: { url: string; bytes: number } | undefined;
     let error: unknown;
@@ -1041,7 +1107,7 @@ export class QueueEngine {
         total: images.length,
         hashes: images.map((image) => image.hash),
         names: images.map((image) => image.name),
-      });
+      }, stagedBytes);
     } catch (caught) {
       error = caught;
     }
@@ -1055,7 +1121,7 @@ export class QueueEngine {
         !archive ||
         archive.fingerprint !== fingerprint ||
         archive.phase !== "packing" ||
-        current.activeId !== itemId ||
+        !this.isActive(current, target) ||
         target.status !== "preparing" ||
         !target.gallery?.title ||
         (await this.galleryFingerprint(
@@ -1099,7 +1165,7 @@ export class QueueEngine {
       await this.save(current);
       if (
         !this.galleryArchiveControlCurrent(current) ||
-        current.activeId !== itemId
+        !this.isActive(current, target)
       ) {
         await this.suspendGalleryArchive(current, target);
         return;
@@ -1246,20 +1312,16 @@ export class QueueEngine {
         startedAfter: new Date(action.at - 1).toISOString(),
         startedBefore: new Date(action.at + HANDOFF_WINDOW + 1).toISOString(),
       })
-    ).filter(
-      (download) =>
-        download.byExtensionId === this.p.extensionId &&
-        download.url === action.expectedUrl &&
-        Date.parse(download.startTime || "") >= action.at &&
-        Date.parse(download.startTime || "") <= action.at + HANDOFF_WINDOW,
-    );
-    if (candidates.length !== 1) {
+    ).filter((download) => this.matchesHandoff(item, download));
+    if (candidates.length !== 1 || !this.canClaimHandoff(s, item, candidates[0])) {
       await this.block(
         s,
         item,
-        candidates.length
+        candidates.length > 1
           ? `找到多筆可能的圖庫${zip ? " ZIP" : "圖片"}下載，請人工核對`
-          : `圖庫${zip ? " ZIP" : "圖片"} Chrome 交接結果未知，為避免重複下載已暫停`,
+          : candidates.length === 1
+            ? "找到的 Chrome 下載已與其他佇列項目連結，請人工核對"
+            : `圖庫${zip ? " ZIP" : "圖片"} Chrome 交接結果未知，為避免重複下載已暫停`,
       );
       return;
     }
@@ -1305,18 +1367,7 @@ export class QueueEngine {
     item.totalBytes = download.totalBytes;
     item.downloadPaused = download.paused;
     item.canResume = download.canResume;
-    const now = this.p.now();
-    if (this.lastSample?.id === download.id && now > this.lastSample.at)
-      item.speed = Math.max(
-        0,
-        ((download.bytesReceived - this.lastSample.bytes) * 1000) /
-          (now - this.lastSample.at),
-      );
-    this.lastSample = {
-      id: download.id,
-      bytes: download.bytesReceived,
-      at: now,
-    };
+    item.speed = this.updateTransferSpeed(download) ?? item.speed;
     if (
       download.state !== "interrupted" &&
       download.danger &&
@@ -1340,7 +1391,7 @@ export class QueueEngine {
         item.reason = undefined;
         item.status = "complete";
         gallery.images = undefined;
-        s.activeId = undefined;
+        this.deactivate(s, item);
         this.event(item, "圖庫 ZIP 下載完成");
         await this.save(s);
         await this.p.gallery?.archive
@@ -1368,14 +1419,14 @@ export class QueueEngine {
       if (gallery.completed >= (gallery.total || gallery.images?.length || 0)) {
         item.status = "complete";
         gallery.images = undefined;
-        s.activeId = undefined;
+        this.deactivate(s, item);
         this.event(item, "圖庫全部下載完成");
         await this.save(s);
         if (s.running) await this.pump(s);
         else await this.arm(s);
       } else {
         item.status = "queued";
-        if (!s.running) s.activeId = undefined;
+        if (!s.running) this.deactivate(s, item);
         this.event(item, `第 ${gallery.completed} 張圖片完成`);
         await this.save(s);
         if (s.running) await this.startGalleryPage(s, item, false);
@@ -1384,6 +1435,11 @@ export class QueueEngine {
       return;
     }
     if (download.state === "interrupted") {
+      if (zip && download.error === "FILE_NO_SPACE") {
+        if (download.canResume) await this.block(s, item, "gallery_archive_destination_full");
+        else await this.failGallery(s, item, "gallery_archive_destination_full");
+        return;
+      }
       if (
         download.canResume ||
         /USER_SHUTDOWN|CRASH/i.test(download.error || "")
@@ -1405,59 +1461,48 @@ export class QueueEngine {
     await this.save(s);
   }
   private async arm(s: AppState, preserveEarlier = false): Promise<void> {
+    const now = this.p.now();
+    const tick = now + 30_000;
+    let when = Infinity;
+    if (s.pendingSecretDeletes?.length)
+      when = Math.min(when, Math.max(s.nextSecretCleanupAt || 0, tick));
+    if (s.extractions?.some((g) => g.status === "queued" || g.status === "extracting"))
+      when = Math.min(when, tick);
+    if (s.running && (s.externalDownloadId !== undefined || s.detachedEhentaiDownloadIds?.length))
+      when = Math.min(when, tick);
+    const active = activeQueueItems(s);
+    for (const item of active) {
+      if (item.status === "blocked" || (!s.running && item.status !== "downloading"))
+        continue;
+      if (item.status === "waiting") {
+        const waitUntil = item.waitUntil ?? now;
+        const waitingOnChrome = queueLane(item) === "katfile" && s.externalDownloadId !== undefined;
+        when = Math.min(when, waitingOnChrome && waitUntil <= now ? tick : waitUntil, tick);
+      }
+      else {
+        const unknownAt = this.unknownSince.get(item.id);
+        when = Math.min(when, unknownAt === undefined ? tick : unknownAt + UNKNOWN_GRACE);
+      }
+    }
+    if (s.running) {
+      for (const item of s.items) {
+        if (item.status !== "queued" && (active.length || !isAutomaticRetryCandidate(item))) continue;
+        const lane = queueLane(item);
+        if (!this.laneAvailable(s, lane)) continue;
+        const cooldown = lane === "katfile" ? s.hostNotBefore : undefined;
+        when = Math.min(when, cooldown && cooldown > now ? cooldown : tick);
+      }
+    }
+    if (when === Infinity) {
+      if (!preserveEarlier) await this.p.alarms.clear(ALARM);
+      return;
+    }
     if (preserveEarlier) {
       if (!this.p.alarms.get) return;
       const existing = await this.p.alarms.get(ALARM);
-      if (
-        existing &&
-        existing.scheduledTime > this.p.now() &&
-        existing.scheduledTime <= this.p.now() + 30_000
-      )
+      if (existing && existing.scheduledTime > now && existing.scheduledTime <= when)
         return;
     }
-    await this.p.alarms.clear(ALARM);
-    if (s.pendingSecretDeletes?.length)
-      await this.p.alarms.create(ALARM, {
-        when: Math.max(s.nextSecretCleanupAt || 0, this.p.now() + 30_000),
-      });
-    if (
-      s.extractions?.some(
-        (g) => g.status === "queued" || g.status === "extracting",
-      )
-    ) {
-      await this.p.alarms.create(ALARM, { when: this.p.now() + 30_000 });
-    }
-    if (s.running && s.externalDownloadId !== undefined) {
-      const active = s.items.find((item) => item.id === s.activeId);
-      const deadline =
-        active?.status === "waiting" && (active.waitUntil || 0) > this.p.now()
-          ? Math.min(active.waitUntil!, this.p.now() + 30_000)
-          : this.p.now() + 30_000;
-      await this.p.alarms.create(ALARM, { when: deadline });
-      return;
-    }
-    if (!s.activeId) {
-      if (
-        s.running &&
-        s.items.some((item) => item.status === "queued" || isAutomaticRetryCandidate(item))
-      ) {
-        // 下載結束與外部下載等待都可能沒有 activeId，仍須保存下一次喚醒。
-        const next =
-          s.hostNotBefore && s.hostNotBefore > this.p.now()
-            ? Math.min(s.hostNotBefore, this.p.now() + 30_000)
-            : this.p.now() + 30_000;
-        await this.p.alarms.create(ALARM, { when: next });
-      }
-      return;
-    }
-    const item = s.items.find((x) => x.id === s.activeId);
-    if (!item) return;
-    if (item.status === "blocked") return;
-    if (!s.running && item.status !== "downloading") return;
-    const when =
-      item.status === "waiting"
-        ? Math.min(item.waitUntil ?? this.p.now(), this.p.now() + 30_000)
-        : this.p.now() + 30_000;
     await this.p.alarms.create(ALARM, { when });
   }
   private async mutate(
@@ -1674,7 +1719,6 @@ export class QueueEngine {
       try {
         if (request.type === "QC_GET") {
           const s = await this.load();
-          const item = s.items.find((x) => x.id === s.activeId);
           if (s.externalDownloadId !== undefined || s.externalWaitReason) {
             const external = await this.findExternal(
               new Set(
@@ -1687,18 +1731,21 @@ export class QueueEngine {
             );
             if (external) await this.waitForExternal(s, external);
             else {
+              this.forgetExternalTransfer(s);
               s.externalDownloadId = undefined;
               s.externalWaitReason = undefined;
               s.externalTransfer = undefined;
               s.detachedDownloadIds = [];
               await this.save(s);
-              if (s.running && !s.activeId) await this.pump(s);
+              if (s.running && !this.active(s, "katfile")) await this.pump(s);
             }
           }
-          if (item?.status === "downloading" && item.downloadId !== undefined)
-            await (item.gallery
-              ? this.syncGalleryDownload(s, item)
-              : this.syncDownload(s, item));
+          for (const item of activeQueueItems(s)) {
+            if (item.status === "downloading" && item.downloadId !== undefined)
+              await (item.gallery
+                ? this.syncGalleryDownload(s, item)
+                : this.syncDownload(s, item));
+          }
           await this.syncExtractions(await this.load());
           await this.arm(await this.load(), true);
           return { ok: true, state: structuredClone(await this.load()) };
@@ -1725,7 +1772,7 @@ export class QueueEngine {
     const galleryControl = command.kind === "pause" || command.kind === "start";
     if (command.kind === "pause") {
       this.pauseEpoch++;
-      this.ehentaiManifestRequest?.abort();
+      for (const controller of this.manifestRequests.values()) controller.abort();
     }
     const controlGeneration = galleryControl
       ? ++this.galleryControlRequested
@@ -1893,7 +1940,7 @@ export class QueueEngine {
         }
         await this.save(s);
         if (c.extraction) await this.syncExtractions(s);
-        if (requeuedReader && s.running && !s.activeId) await this.pump(s);
+        if ((additions.length || requeuedReader) && s.running) await this.pump(s);
         else await this.arm(s);
         return structuredClone(await this.load());
       }
@@ -1907,15 +1954,19 @@ export class QueueEngine {
           s.cycleNotifiedAt = undefined;
         }
         s.running = true;
+        if (s.pausedLanes?.length) {
+          const limited = new Set(s.items.filter((item) => item.reason === "gallery_rate_limited").map(queueLane));
+          s.pausedLanes = s.pausedLanes.filter((lane) => limited.has(lane));
+        }
         if (!s.cycleStartedAt) s.cycleStartedAt = this.p.now();
         await this.save(s);
-        const active = s.items.find((x) => x.id === s.activeId);
-        if (active?.ehArchive && active.downloadId === undefined) {
-          await this.recoverEhentaiDownload(s, active);
-          await this.arm(await this.load());
-        } else if (active?.gallery && active.downloadId === undefined)
-          await this.startGalleryPage(s, active, true);
-        else await this.pump(s);
+        for (const item of activeQueueItems(s)) {
+          if (item.ehArchive && item.downloadId === undefined)
+            await this.recoverEhentaiDownload(s, item);
+          else if (item.gallery && item.downloadId === undefined)
+            await this.startGalleryPage(s, item, true);
+        }
+        await this.pump(s);
         return structuredClone(await this.load());
       }
       case "pause":
@@ -1929,7 +1980,7 @@ export class QueueEngine {
           throw new Error("只能重排待執行項目");
         const pending = s.items
           .map((item, index) => ({ item, index }))
-          .filter((x) => x.item.status === "queued");
+          .filter((x) => x.item.status === "queued" && queueLane(x.item) === queueLane(s.items[i]));
         const position = pending.findIndex((x) => x.index === i);
         const j = pending[position + c.direction]?.index;
         if (j !== undefined)
@@ -1951,12 +2002,12 @@ export class QueueEngine {
           item.downloadId === undefined &&
           (item.action?.kind !== "download" || forgetUncertain);
         const removedActiveGallery =
-          removableGallery && item?.id === s.activeId;
+          removableGallery && !!item && this.isActive(s, item);
         const removableSource = !!item && !item.gallery;
-        const removedActiveSource = removableSource && item?.id === s.activeId;
+        const removedActiveSource = removableSource && !!item && this.isActive(s, item);
         if (
           !item ||
-          (item.id === s.activeId && !removableGallery && !removableSource) ||
+          (this.isActive(s, item) && !removableGallery && !removableSource) ||
           s.extractions?.some(
             (g) =>
               g.itemIds.includes(c.id) &&
@@ -1967,10 +2018,10 @@ export class QueueEngine {
         if (removableSource) {
           // Removing a reminder never controls the actual Chrome download.
           // Keep only its ID to prevent the next queued source running in parallel.
-          if (item.downloadId !== undefined && item.status !== "complete")
-            s.detachedDownloadIds = [
-              ...new Set([...(s.detachedDownloadIds || []), item.downloadId]),
-            ];
+          if (item.downloadId !== undefined && item.status !== "complete") {
+            const key = item.ehArchive ? "detachedEhentaiDownloadIds" : "detachedDownloadIds";
+            s[key] = [...new Set([...(s[key] || []), item.downloadId])];
+          }
           if (
             removedActiveSource &&
             s.externalDownloadId !== undefined &&
@@ -1994,12 +2045,12 @@ export class QueueEngine {
             (item.action?.kind === "download" || item.ehArchive?.openedAt !== undefined) &&
             item.downloadId === undefined
           )
-            s.running = false;
+            this.pauseLane(s, queueLane(item));
         }
-        if (s.activeId === item.id) s.activeId = undefined;
+        this.deactivate(s, item);
         // Forgetting uncertain bookkeeping never retries, cancels, deletes files,
         // or starts the following item. The user must inspect Chrome first.
-        if (forgetUncertain) s.running = false;
+        if (forgetUncertain) this.pauseLane(s, queueLane(item));
         if (item.gallery) await this.releaseGalleryBlob(item);
         const archiveKey = item.gallery?.archive?.key || item.id;
         const cleanupArchive =
@@ -2139,7 +2190,7 @@ export class QueueEngine {
           if (await this.refreshGalleryManifest(s, item)) {
             item.status = "queued";
             item.reason = undefined;
-            if (s.activeId === item.id) s.activeId = undefined;
+            this.deactivate(s, item);
             await this.save(s);
           }
         } else if (item.downloadId !== undefined)
@@ -2262,11 +2313,13 @@ export class QueueEngine {
         return structuredClone(s);
       case "focus":
         return this.focusItem(s, c.id);
-      case "open-manager":
-        await this.p.tabs.create(
-          this.p.getUrl(`manager.html${c.section ? `#${c.section}` : ""}`),
-        );
+      case "open-manager": {
+        const hash = c.section === "reconcile" && typeof c.itemId === "string" && c.itemId
+          ? `#reconcile=${encodeURIComponent(c.itemId)}`
+          : c.section ? `#${c.section}` : "";
+        await this.p.tabs.create(this.p.getUrl(`manager.html${hash}`));
         return structuredClone(s);
+      }
       case "open-downloads":
         await this.p.tabs.create("chrome://downloads/");
         return structuredClone(s);
@@ -2304,7 +2357,7 @@ export class QueueEngine {
     const reconnect =
       s.running &&
       !item.gallery &&
-      item.id === s.activeId &&
+      this.isActive(s, item) &&
       ["preparing", "waiting", "verification", "blocked"].includes(
         item.status,
       ) &&
@@ -2342,7 +2395,7 @@ export class QueueEngine {
     if (
       !reconnect &&
       !item.gallery &&
-      item.id === s.activeId &&
+      this.isActive(s, item) &&
       !["downloading", "handoff", "blocked", "failed", "complete"].includes(
         item.status,
       )
@@ -2412,7 +2465,9 @@ export class QueueEngine {
     return structuredClone(await this.load());
   }
   private requeueDownload(s: AppState, item: QueueItem): void {
-    if (s.activeId === item.id) s.activeId = undefined;
+    if (item.reason === "gallery_rate_limited")
+      s.pausedLanes = s.pausedLanes?.filter((lane) => lane !== queueLane(item));
+    this.deactivate(s, item);
     this.unknownSince.delete(item.id);
     item.status = "queued";
     item.reason = undefined;
@@ -2442,58 +2497,111 @@ export class QueueEngine {
       isRetryableChromeError(download.error)
     );
   }
+  private laneAvailable(s: AppState, lane: QueueLane): boolean {
+    return !s.activeIds?.[lane] && !s.pausedLanes?.includes(lane);
+  }
   private async pump(s: AppState): Promise<void> {
-    if (!s.running || s.activeId) {
+    if (this.pumping) return;
+    if (!s.running) {
       await this.arm(s);
       return;
     }
-    let item = s.items.find((x) => x.status === "queued");
-    if (!item) {
-      const retry: QueueItem[] = [];
-      for (const candidate of s.items.filter(isAutomaticRetryCandidate)) {
+
+    this.pumping = true;
+    try {
+      let mayScheduleRetries = true;
+      const waiting = new Set<QueueLane>();
+      while (this.galleryArchiveControlCurrent(s)) {
+        const next = s.items.find((item) => {
+          const lane = queueLane(item);
+          return item.status === "queued" && !waiting.has(lane) && this.laneAvailable(s, lane);
+        });
+        if (next) {
+          await this.startQueuedItem(s, next);
+          // Cooldowns and external downloads leave the next item queued.
+          if (next.status === "queued") waiting.add(queueLane(next));
+          continue;
+        }
+
+        const ordinaryWork = s.items.some(
+          (item) => item.status === "queued" && !s.pausedLanes?.includes(queueLane(item)),
+        ) || activeQueueItems(s).some((item) => item.status !== "blocked");
+        if (ordinaryWork || !mayScheduleRetries) break;
+        mayScheduleRetries = false;
+        const retry: QueueItem[] = [];
+        for (const item of s.items.filter(isAutomaticRetryCandidate)) {
+          if (!this.galleryArchiveControlCurrent(s)) return;
+          if (this.laneAvailable(s, queueLane(item)) && await this.canRetryAutomatically(item))
+            retry.push(item);
+        }
         if (!this.galleryArchiveControlCurrent(s)) return;
-        if (await this.canRetryAutomatically(candidate)) retry.push(candidate);
-      }
-      if (!this.galleryArchiveControlCurrent(s)) return;
-      if (retry.length) {
+        if (!retry.length) break;
         if (s.cycleNotifiedAt !== undefined) {
           s.cycleStartedAt = this.p.now();
           s.cycleNotifiedAt = undefined;
         }
-        for (const candidate of retry) {
-          candidate.autoRetried = true;
-          this.requeueDownload(s, candidate);
-          this.event(candidate, "已排入一次自動重試");
+        for (const item of retry) {
+          item.autoRetried = true;
+          this.requeueDownload(s, item);
+          this.event(item, "已排入一次自動重試");
         }
         // 重排和消耗重試次數一起保存，背景重啟也不會重複重排。
         await this.save(s);
-        if (!this.galleryArchiveControlCurrent(s)) return;
-        item = retry[0];
       }
-    }
-    if (!item) {
-      s.running = false;
-      s.activeId = undefined;
-      const cycleComplete =
-        s.items.length > 0 && s.items.every((x) => isTerminal(x.status));
-      const notifyCycle =
-        cycleComplete && !s.cycleNotifiedAt && s.settings.notifications;
-      if (cycleComplete) s.cycleNotifiedAt = this.p.now();
-      await this.save(s);
+
+      if (this.galleryArchiveControlCurrent(s) &&
+          !activeQueueItems(s).length &&
+          !s.items.some((item) => item.status === "queued" && !s.pausedLanes?.includes(queueLane(item)))) {
+        s.running = false;
+        const cycleComplete = !s.pausedLanes?.length &&
+          s.items.length > 0 && s.items.every((item) => isTerminal(item.status));
+        const notifyCycle = cycleComplete && !s.cycleNotifiedAt && s.settings.notifications;
+        if (cycleComplete) s.cycleNotifiedAt = this.p.now();
+        await this.save(s);
+        if (notifyCycle)
+          await this.notify(
+            s,
+            "QueueCat 佇列已完成",
+            s.items.some((item) => item.gallery || item.ehArchive)
+              ? "QueueCat 佇列已完成"
+              : "本輪 Katfile 下載工作已結束。",
+            `queuecat-cycle-${s.cycleStartedAt || s.cycleNotifiedAt}`,
+          );
+      }
       await this.arm(s);
-      if (notifyCycle)
-        await this.notify(
-          s,
-          "QueueCat 佇列已完成",
-          s.items.some((x) => x.gallery || x.ehArchive)
-            ? "QueueCat 佇列已完成"
-            : "本輪 Katfile 下載工作已結束。",
-          `queuecat-cycle-${s.cycleStartedAt || s.cycleNotifiedAt}`,
-        );
-      return;
+    } finally {
+      this.pumping = false;
     }
+  }
+  private async refreshDetachedEhentaiDownloads(s: AppState): Promise<boolean> {
+    if (!s.detachedEhentaiDownloadIds?.length) return false;
+    const ids: number[] = [];
+    for (const id of s.detachedEhentaiDownloadIds) {
+      let download: DownloadRecord | undefined;
+      try {
+        [download] = await this.p.downloads.search({ id });
+      } catch {
+        // Keep all detached IDs for the next alarm, but let other lanes run.
+        return true;
+      }
+      if (download?.state === "in_progress" || (download?.state === "interrupted" && download.canResume))
+        ids.push(id);
+    }
+    if (ids.length !== s.detachedEhentaiDownloadIds.length) {
+      s.detachedEhentaiDownloadIds = ids;
+      await this.save(s);
+    }
+    return ids.length > 0;
+  }
+  private async startQueuedItem(s: AppState, item: QueueItem): Promise<void> {
+    if (queueLane(item) === "ehentai" && await this.refreshDetachedEhentaiDownloads(s)) return;
+    if (!this.galleryArchiveControlCurrent(s)) return;
     if (item.gallery) {
       await this.startGalleryPage(s, item, true);
+      return;
+    }
+    if (item.ehArchive) {
+      await this.openEhentaiArchive(s, item);
       return;
     }
     const ownIds = new Set(
@@ -2512,21 +2620,13 @@ export class QueueEngine {
     }
     const hadExternal =
       s.externalDownloadId !== undefined || s.externalWaitReason !== undefined;
+    this.forgetExternalTransfer(s);
     s.externalDownloadId = undefined;
     s.externalWaitReason = undefined;
     s.externalTransfer = undefined;
     if (hadExternal) await this.save(s);
-    if (item.ehArchive) {
-      await this.openEhentaiArchive(s, item);
-      return;
-    }
-    if (s.hostNotBefore && s.hostNotBefore > this.p.now()) {
-      await this.p.alarms.create(ALARM, {
-        when: Math.min(s.hostNotBefore, this.p.now() + 30_000),
-      });
-      return;
-    }
-    s.activeId = item.id;
+    if (!this.galleryArchiveControlCurrent(s) || (s.hostNotBefore || 0) > this.p.now()) return;
+    this.activate(s, item);
     item.status = "preparing";
     this.event(item, "正在準備來源分頁");
     await this.save(s);
@@ -2581,14 +2681,14 @@ export class QueueEngine {
   private awaitingEhentaiDownload(s: AppState, item: QueueItem): boolean {
     return (
       item.ehArchive?.openedAt !== undefined &&
-      s.activeId === item.id &&
+      this.isActive(s, item) &&
       item.downloadId === undefined &&
       (item.status === "verification" || item.status === "blocked")
     );
   }
   private async openEhentaiArchive(s: AppState, item: QueueItem): Promise<void> {
     const url = ehentaiArchiveUrl(item.sourceUrl);
-    s.activeId = item.id;
+    this.activate(s, item);
     if (!url || !item.ehArchive) {
       await this.block(s, item, "E-Hentai 圖庫網址無效。");
       return;
@@ -2635,6 +2735,7 @@ export class QueueEngine {
     const claimed = new Set([
       ...s.items.map((x) => x.downloadId),
       ...(s.detachedDownloadIds || []),
+      ...(s.detachedEhentaiDownloadIds || []),
     ]);
     const records = await this.p.downloads.search({
       startedAfter: new Date(openedAt - 1).toISOString(),
@@ -2671,7 +2772,7 @@ export class QueueEngine {
       !item ||
       !!item.ehArchive ||
       !!item.gallery ||
-      s.activeId !== id ||
+      !this.isActive(s, item) ||
       item.status !== "blocked" ||
       item.downloadId !== undefined ||
       item.action?.kind === "download"
@@ -2769,6 +2870,7 @@ export class QueueEngine {
         s.externalTransfer ||
         s.externalWaitReason !== EXTERNAL_WAIT
       ) {
+        this.forgetExternalTransfer(s, external.id);
         s.externalDownloadId = external.id;
         s.externalWaitReason = EXTERNAL_WAIT;
         s.externalTransfer = undefined;
@@ -2778,8 +2880,8 @@ export class QueueEngine {
       return;
     }
     const item =
-      s.items.find((x) => x.id === s.activeId) ||
-      s.items.find((x) => x.status === "queued");
+      this.active(s, "katfile") ||
+      s.items.find((x) => x.status === "queued" && queueLane(x) === "katfile");
     // A filename alone is ambiguous. Only reconnect a unique live download
     // whose source page carries this file's Katfile ID.
     const matchesSource = (d: DownloadRecord) =>
@@ -2809,7 +2911,7 @@ export class QueueEngine {
         (d) => !s.items.some((x) => x.downloadId === d.id) && matchesSource(d),
       );
       if (matches.length === 1 && matches[0].id === external.id) {
-        s.activeId = item.id;
+        this.activate(s, item);
         s.externalDownloadId = undefined;
         s.externalWaitReason = undefined;
         s.externalTransfer = undefined;
@@ -2824,8 +2926,6 @@ export class QueueEngine {
         return;
       }
     }
-    const now = this.p.now();
-    const sample = this.lastSample;
     // Missing source IDs must not leave a same-name item ready to download
     // again after the external transfer ends. Reuse the manual candidate checks.
     let needsConfirmation = false;
@@ -2840,7 +2940,7 @@ export class QueueEngine {
       ) &&
       (await this.manualDownloads(s, item)).some((d) => d.id === external.id)
     ) {
-      s.activeId = item.id;
+      this.activate(s, item);
       item.status = "blocked";
       item.reason = MATCHING_DOWNLOAD;
       item.waitUntil = undefined;
@@ -2855,21 +2955,8 @@ export class QueueEngine {
       bytesReceived: external.bytesReceived,
       totalBytes: external.totalBytes,
       downloadPaused: external.paused || external.state === "interrupted",
-      speed:
-        sample?.id === external.id && now > sample.at
-          ? Math.max(
-              0,
-              ((external.bytesReceived - sample.bytes) * 1000) /
-                (now - sample.at),
-            )
-          : s.externalDownloadId === external.id
-            ? s.externalTransfer?.speed
-            : undefined,
-    };
-    this.lastSample = {
-      id: external.id,
-      bytes: external.bytesReceived,
-      at: now,
+      speed: this.updateTransferSpeed(external) ??
+        (s.externalDownloadId === external.id ? s.externalTransfer?.speed : undefined),
     };
     const transferChanged =
       JSON.stringify(s.externalTransfer) !== JSON.stringify(transfer);
@@ -2882,6 +2969,7 @@ export class QueueEngine {
       await this.arm(s, true);
       return;
     }
+    this.forgetExternalTransfer(s, external.id);
     s.externalDownloadId = external.id;
     s.externalWaitReason = EXTERNAL_WAIT;
     await this.save(s);
@@ -2916,7 +3004,7 @@ export class QueueEngine {
     senderTabId?: number,
   ): Promise<AppState> {
     const s = await this.load();
-    const item = s.items.find((x) => x.id === s.activeId);
+    const item = this.active(s, "katfile");
     if (
       !item ||
       item.ehArchive ||
@@ -2957,6 +3045,7 @@ export class QueueEngine {
     const clearedExternal =
       s.externalDownloadId !== undefined || !!s.externalWaitReason;
     if (clearedExternal) {
+      this.forgetExternalTransfer(s);
       s.externalDownloadId = undefined;
       s.externalWaitReason = undefined;
       await this.save(s);
@@ -2980,7 +3069,7 @@ export class QueueEngine {
           await this.block(s, item, o.reason || "無法辨識頁面狀態，請人工檢查");
         else {
           await this.save(s);
-          await this.p.alarms.create(ALARM, { when: since + UNKNOWN_GRACE });
+          await this.arm(s);
         }
         break;
       }
@@ -3184,7 +3273,7 @@ export class QueueEngine {
     if (notify)
       await this.notify(
         s,
-        "QueueCat 已暫停佇列",
+        "QueueCat 有項目待處理",
         reason,
         `queuecat-block-${item.id}`,
         !!item.gallery,
@@ -3199,17 +3288,36 @@ export class QueueEngine {
     item.status = "failed";
     item.reason = reason;
     this.event(item, `下載失敗：${reason}`);
-    if (s.activeId === item.id) {
-      s.activeId = undefined;
-      s.hostNotBefore = Math.max(s.hostNotBefore || 0, this.p.now() + HOST_GAP);
+    if (this.isActive(s, item)) {
+      this.deactivate(s, item);
+      if (queueLane(item) === "katfile") s.hostNotBefore = Math.max(s.hostNotBefore || 0, this.p.now() + HOST_GAP);
     }
     await this.save(s);
     if (s.running) await this.pump(s);
+  }
+  private matchesHandoff(item: QueueItem, download: DownloadRecord): boolean {
+    const action = item.action;
+    const startedAt = Date.parse(download.startTime || "");
+    return action?.kind === "download" && action.expectedUrl === download.url &&
+      download.byExtensionId === this.p.extensionId &&
+      startedAt >= action.at && startedAt <= action.at + HANDOFF_WINDOW;
+  }
+  private canClaimHandoff(s: AppState, item: QueueItem, download: DownloadRecord): boolean {
+    return !s.items.some((other) => other.id !== item.id && (
+      other.downloadId === download.id ||
+      (!isTerminal(other.status) && other.downloadId === undefined && this.matchesHandoff(other, download))
+    ));
   }
   /** Chrome event, startup recovery, and watchdog all converge on persisted IDs. */
   onDownloadChanged(delta: DownloadDelta): Promise<AppState> {
     return this.serial(async () => {
       const s = await this.load();
+      if (s.detachedEhentaiDownloadIds?.includes(delta.id)) {
+        const waiting = await this.refreshDetachedEhentaiDownloads(s);
+        if (s.running && !waiting) await this.pump(s);
+        else await this.arm(s, true);
+        return structuredClone(s);
+      }
       const wasDetached = s.detachedDownloadIds?.includes(delta.id);
       if (wasDetached) {
         const [detached] = await this.p.downloads.search({ id: delta.id });
@@ -3236,13 +3344,14 @@ export class QueueEngine {
       if (s.externalDownloadId === delta.id) {
         const [external] = await this.p.downloads.search({ id: delta.id });
         if (!external || external.state !== "in_progress") {
+          this.forgetExternalTransfer(s);
           s.externalDownloadId = undefined;
           s.externalWaitReason = undefined;
           s.externalTransfer = undefined;
           await this.save(s);
-          if (s.running && !s.activeId) await this.pump(s);
+          if (s.running && !this.active(s, "katfile")) await this.pump(s);
           else if (s.running) {
-            const active = s.items.find((x) => x.id === s.activeId);
+            const active = this.active(s, "katfile");
             if (
               active &&
               !active.ehArchive &&
@@ -3263,24 +3372,21 @@ export class QueueEngine {
         } else await this.arm(s);
         return structuredClone(await this.load());
       }
-      const handoff = s.items.find(
-        (x) =>
-          x.status === "handoff" &&
-          x.action?.kind === "download" &&
-          x.action.expectedUrl,
-      );
-      if (handoff) {
-        if (handoff.gallery) await this.recoverGalleryHandoff(s, handoff);
-        else await this.recoverHandoff(s, handoff);
-      } else if (delta.state || delta.filename || delta.finalUrl) {
-        const archive = s.items.find((x) => this.awaitingEhentaiDownload(s, x));
-        if (archive) {
-          const [download] = await this.p.downloads.search({ id: delta.id });
-          if (download && isEhentaiArchiveDownload(archive.sourceUrl, download)) {
-            await this.recoverEhentaiDownload(s, archive);
-            await this.arm(await this.load());
-          }
+      const active = activeQueueItems(s);
+      const handoffs = active.filter((item) => item.status === "handoff" && item.action?.kind === "download");
+      const archive = (delta.state || delta.filename || delta.finalUrl)
+        ? active.find((item) => this.awaitingEhentaiDownload(s, item))
+        : undefined;
+      if (handoffs.length || archive) {
+        const [download] = await this.p.downloads.search({ id: delta.id });
+        if (!download) return structuredClone(s);
+        for (const item of handoffs.filter((item) => this.matchesHandoff(item, download))) {
+          if (item.gallery) await this.recoverGalleryHandoff(s, item);
+          else await this.recoverHandoff(s, item);
         }
+        if (archive && isEhentaiArchiveDownload(archive.sourceUrl, download))
+          await this.recoverEhentaiDownload(s, archive);
+        await this.arm(s, true);
       }
       return structuredClone(await this.load());
     });
@@ -3297,14 +3403,8 @@ export class QueueEngine {
         startedAfter: new Date(action.at - 1).toISOString(),
         startedBefore: new Date(action.at + HANDOFF_WINDOW + 1).toISOString(),
       })
-    ).filter(
-      (d) =>
-        d.byExtensionId === this.p.extensionId &&
-        d.url === action.expectedUrl &&
-        Date.parse(d.startTime || "") >= action.at &&
-        Date.parse(d.startTime || "") <= action.at + HANDOFF_WINDOW,
-    );
-    if (candidates.length === 1) {
+    ).filter((download) => this.matchesHandoff(item, download));
+    if (candidates.length === 1 && this.canClaimHandoff(s, item, candidates[0])) {
       item.downloadId = candidates[0].id;
       item.status = "downloading";
       this.event(item, `已核對 Chrome 下載 #${item.downloadId}`);
@@ -3314,9 +3414,11 @@ export class QueueEngine {
       await this.block(
         s,
         item,
-        candidates.length
+        candidates.length > 1
           ? "找到多筆可能的 Chrome 下載，請人工核對"
-          : "Chrome 交接結果未知，為避免重複下載已暫停",
+          : candidates.length === 1
+            ? "找到的 Chrome 下載已與其他佇列項目連結，請人工核對"
+            : "Chrome 交接結果未知，為避免重複下載已暫停",
       );
   }
   private async syncDownload(s: AppState, item: QueueItem): Promise<void> {
@@ -3334,13 +3436,7 @@ export class QueueEngine {
     const fileName = d.filename?.split(/[\\/]/).pop();
     if (fileName && !item.ehArchive) item.title = fileName;
     const now = this.p.now();
-    if (this.lastSample?.id === d.id && now > this.lastSample.at)
-      item.speed = Math.max(
-        0,
-        ((d.bytesReceived - this.lastSample.bytes) * 1000) /
-          (now - this.lastSample.at),
-      );
-    this.lastSample = { id: d.id, bytes: d.bytesReceived, at: now };
+    item.speed = this.updateTransferSpeed(d) ?? item.speed;
     if (d.danger && !["safe", "accepted"].includes(d.danger)) {
       await this.block(s, item, `Chrome 安全性阻擋：${d.danger}`);
       return;
@@ -3349,9 +3445,9 @@ export class QueueEngine {
       item.status = "complete";
       item.reason = undefined;
       this.event(item, "下載完成");
-      if (s.activeId === item.id) {
-        s.activeId = undefined;
-        if (!item.ehArchive)
+      if (this.isActive(s, item)) {
+        this.deactivate(s, item);
+        if (queueLane(item) === "katfile")
           s.hostNotBefore = Math.max(s.hostNotBefore || 0, now + HOST_GAP);
       }
       await this.save(s);
@@ -3380,32 +3476,27 @@ export class QueueEngine {
     }
     await this.save(s);
   }
-  onAlarm(): Promise<AppState> {
-    return this.serial(async () => {
-      const s = await this.load();
-      await this.syncExtractions(s);
-      const item = s.items.find((x) => x.id === s.activeId);
-      if (item?.ehArchive) {
+  private async recoverGalleryLanes(s: AppState): Promise<void> {
+    for (const item of activeQueueItems(s)) {
+      if (item.ehArchive) {
         if (item.downloadId !== undefined) await this.syncDownload(s, item);
         else await this.recoverEhentaiDownload(s, item);
-        const current = await this.load();
-        await this.arm(current);
-        return structuredClone(current);
-      }
-      if (item?.gallery) {
+      } else if (item.gallery) {
         if (item.downloadId !== undefined)
           await this.syncGalleryDownload(s, item);
         else if (item.action?.kind === "download")
           await this.recoverGalleryHandoff(s, item);
-        else if (
-          s.running &&
-          !["blocked", "failed", "complete"].includes(item.status)
-        )
+        else if (s.running && !["blocked", "failed", "complete"].includes(item.status))
           await this.startGalleryPage(s, item, true);
-        const current = await this.load();
-        await this.arm(current);
-        return structuredClone(current);
       }
+    }
+  }
+  onAlarm(): Promise<AppState> {
+    return this.serial(async () => {
+      const s = await this.load();
+      await this.syncExtractions(s);
+      await this.recoverGalleryLanes(s);
+      const item = this.active(s, "katfile");
       if (!item) {
         if (s.running) await this.pump(s);
         await this.arm(await this.load());
@@ -3440,6 +3531,7 @@ export class QueueEngine {
           return structuredClone(await this.load());
         }
         if (s.externalDownloadId !== undefined || s.externalWaitReason) {
+          this.forgetExternalTransfer(s);
           s.externalDownloadId = undefined;
           s.externalWaitReason = undefined;
           s.externalTransfer = undefined;
@@ -3484,7 +3576,8 @@ export class QueueEngine {
           } catch {
             await this.block(s, item, "來源分頁無法回應，請人工核對");
           }
-      } else if (s.running) await this.pump(s);
+      }
+      if (s.running) await this.pump(s);
       const current = await this.load();
       await this.arm(current);
       await this.updateBadge(current);
@@ -3495,22 +3588,9 @@ export class QueueEngine {
     return this.serial(async () => {
       const s = await this.load();
       await this.syncExtractions(s);
-      const item = s.items.find((x) => x.id === s.activeId);
-      if (item?.ehArchive) {
-        if (item.downloadId !== undefined) await this.syncDownload(s, item);
-        else await this.recoverEhentaiDownload(s, item);
-      } else if (item?.gallery) {
-        if (item.downloadId !== undefined)
-          await this.syncGalleryDownload(s, item);
-        else if (item.action?.kind === "download")
-          await this.recoverGalleryHandoff(s, item);
-        else if (
-          s.running &&
-          !["blocked", "failed", "complete"].includes(item.status)
-        )
-          await this.startGalleryPage(s, item, true);
-      } else if (item?.downloadId !== undefined)
-        await this.syncDownload(s, item);
+      await this.recoverGalleryLanes(s);
+      const item = this.active(s, "katfile");
+      if (item?.downloadId !== undefined) await this.syncDownload(s, item);
       else if (item?.status === "handoff") await this.recoverHandoff(s, item);
       else if (
         s.running &&
@@ -3539,7 +3619,8 @@ export class QueueEngine {
         } catch {
           await this.block(s, item, "瀏覽器重啟後無法核對來源分頁，請明確重試");
         }
-      } else if (!item && s.running) await this.pump(s);
+      }
+      if (s.running) await this.pump(s);
       const current = await this.load();
       await this.arm(current);
       await this.updateBadge(current);
@@ -3549,7 +3630,7 @@ export class QueueEngine {
   onTabRemoved(tabId: number): Promise<AppState> {
     return this.serial(async () => {
       const s = await this.load();
-      const i = s.items.find((x) => x.id === s.activeId);
+      const i = activeQueueItems(s).find((item) => item.tabId === tabId);
       if (i?.ehArchive && i.tabId === tabId) {
         i.tabId = undefined;
         await this.save(s);
@@ -3574,7 +3655,7 @@ export class QueueEngine {
   onDownloadCreated(d: DownloadRecord): Promise<AppState> {
     return this.serial(async () => {
       const s = await this.load();
-      const activeArchive = s.items.find((x) => x.id === s.activeId && x.ehArchive);
+      const activeArchive = this.active(s, "ehentai");
       if (
         activeArchive &&
         this.awaitingEhentaiDownload(s, activeArchive) &&
@@ -3584,15 +3665,8 @@ export class QueueEngine {
         await this.arm(await this.load(), true);
         return structuredClone(await this.load());
       }
-      const item = s.items.find(
-        (x) =>
-          x.status === "handoff" &&
-          x.action?.kind === "download" &&
-          x.action.expectedUrl === d.url &&
-          d.byExtensionId === this.p.extensionId &&
-          d.startTime &&
-          Math.abs(Date.parse(d.startTime) - (x.action?.at || 0)) <=
-            HANDOFF_WINDOW,
+      const item = activeQueueItems(s).find(
+        (candidate) => candidate.status === "handoff" && this.matchesHandoff(candidate, d),
       );
       if (item) {
         const actionAt = item.action?.at || 0;
@@ -3603,14 +3677,8 @@ export class QueueEngine {
               actionAt + HANDOFF_WINDOW + 1,
             ).toISOString(),
           })
-        ).filter(
-          (x) =>
-            x.byExtensionId === this.p.extensionId &&
-            x.url === d.url &&
-            Math.abs(Date.parse(x.startTime || "") - actionAt) <=
-              HANDOFF_WINDOW,
-        );
-        if (candidates.length === 1) {
+        ).filter((download) => this.matchesHandoff(item, download));
+        if (candidates.length === 1 && candidates[0].id === d.id && this.canClaimHandoff(s, item, d)) {
           item.downloadId = d.id;
           item.status = "downloading";
           this.event(
@@ -3625,9 +3693,11 @@ export class QueueEngine {
           await this.block(
             s,
             item,
-            candidates.length
+            candidates.length > 1
               ? "Chrome 建立多筆可能下載，請人工核對"
-              : "Chrome 建立的下載尚無法核對，請人工檢查",
+              : candidates.length === 1 && !this.canClaimHandoff(s, item, d)
+                ? "找到的 Chrome 下載已與其他佇列項目連結，請人工核對"
+                : "Chrome 建立的下載尚無法核對，請人工檢查",
           );
       } else if (
         d.state === "in_progress" &&
@@ -3636,12 +3706,12 @@ export class QueueEngine {
           (u) => !!u && this.isKatfileReference(u),
         )
       ) {
-        const active = s.items.find((x) => x.id === s.activeId);
+        const active = this.active(s, "katfile");
         if (
           s.running &&
           (active
             ? !active.ehArchive && !["downloading", "handoff", "blocked"].includes(active.status)
-            : s.items.some((x) => x.status === "queued"))
+            : s.items.some((x) => x.status === "queued" && queueLane(x) === "katfile"))
         ) {
           await this.waitForExternal(s, d);
           await this.arm(s);

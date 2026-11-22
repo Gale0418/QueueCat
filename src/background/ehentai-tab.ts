@@ -3,14 +3,16 @@ import {
   type GallerySource,
 } from "../shared/gallery-sources";
 import type { EhentaiReaderTab } from "../shared/types";
-import { gallerySiteError, type GalleryHttp } from "./gallery-site-http";
+import {
+  gallerySiteError,
+  type GalleryHttp,
+  waitForEhentaiRequestSlot,
+} from "./gallery-site-http";
 
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 20_000;
 const REOPEN_TIMEOUT_MS = 30_000;
 const REOPEN_POLL_MS = 200;
-const REQUEST_INTERVAL_MS = 400;
-let nextEhentaiRequestAt = 0;
 
 type TabCheckResult = { ok: true } | { ok: false };
 type TabFetchResult =
@@ -19,31 +21,6 @@ type TabFetchResult =
 
 function fail(code = "gallery_reader_tab_required"): never {
   throw gallerySiteError(code);
-}
-
-async function waitForEhentaiPace(signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) fail();
-  const now = Date.now();
-  const scheduledAt = Math.max(now, nextEhentaiRequestAt);
-  nextEhentaiRequestAt = scheduledAt + REQUEST_INTERVAL_MS;
-  const delay = scheduledAt - now;
-  if (delay > 0) {
-    await new Promise<void>((resolve, reject) => {
-      const cleanup = () => signal?.removeEventListener("abort", onAbort);
-      const timer = setTimeout(() => {
-        cleanup();
-        resolve();
-      }, delay);
-      const onAbort = () => {
-        clearTimeout(timer);
-        cleanup();
-        reject(gallerySiteError("gallery_reader_tab_required"));
-      };
-      signal?.addEventListener("abort", onAbort, { once: true });
-      if (signal?.aborted) onAbort();
-    });
-  }
-  if (signal?.aborted) fail();
 }
 
 function canonicalSource(sourceUrl: string): GallerySource | undefined {
@@ -368,7 +345,8 @@ export function createEhentaiTabHttp(
     const url = allowedReaderRequest(canonical, rawUrl);
     if (!url) throw gallerySiteError("gallery_invalid_metadata");
     const requestSignal = init?.signal ?? signal;
-    await waitForEhentaiPace(requestSignal);
+    await waitForEhentaiRequestSlot(requestSignal);
+    if (requestSignal?.aborted) fail();
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     let abortListener: (() => void) | undefined;

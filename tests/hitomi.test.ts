@@ -156,6 +156,23 @@ describe("Hitomi metadata 與圖片路由轉接", () => {
     ]);
   });
 
+  it("未快取圖片路由收到 HTTP 509 時保留限流錯誤碼", async () => {
+    const { fetcher, calls } = fetchSequence([
+      response(metadata()),
+      response("", 509),
+    ]);
+    const client = createHitomiClient(fetcher);
+    const manifest = await client.load("42");
+
+    await expect(client.imageUrl(manifest.images[0])).rejects.toMatchObject({
+      code: "gallery_rate_limited",
+    });
+    expect(calls.map(({ url }) => url)).toEqual([
+      "https://ltn.gold-usergeneratedcontent.net/galleries/42.js",
+      "https://ltn.gold-usergeneratedcontent.net/gg.js",
+    ]);
+  });
+
   it("拒絕 metadata 內的可執行尾碼而不執行它", async () => {
     const globalName = "__hitomiMetadataPayloadRan";
     (globalThis as Record<string, unknown>)[globalName] = false;
@@ -275,6 +292,13 @@ describe("Hitomi metadata 與圖片路由轉接", () => {
       createHitomiClient(fetcherNever).load("12345678901"),
     ).rejects.toMatchObject({
       code: "gallery_invalid_metadata",
+    });
+  });
+
+  it.each([429, 509])("保留 HTTP %i 為可辨識的限流錯誤", async (status) => {
+    const { fetcher } = fetchSequence([response("", status)]);
+    await expect(createHitomiClient(fetcher).load("42")).rejects.toMatchObject({
+      code: "gallery_rate_limited",
     });
   });
 

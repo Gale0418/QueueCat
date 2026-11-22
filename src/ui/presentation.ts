@@ -4,6 +4,7 @@ import { extractionCopy } from "../shared/extraction-copy";
 import { galleryCopy } from "../shared/gallery-copy";
 import { galleryMessage, galleryPageProgress } from "./gallery";
 import { getLocale } from "../shared/locales";
+import { activeQueueItems } from "../shared/queue-lanes";
 export const labels: Record<ItemStatus, string> = {
   queued: "排隊中",
   preparing: "準備頁面",
@@ -22,7 +23,7 @@ export function summary(state: AppState): {
   title: string;
   subtitle: string;
 } {
-  const active = state.items.find((i) => i.id === state.activeId);
+  const active = activeQueueItems(state)[0];
   if (active?.gallery) {
     if (active.status === "complete")
       return {

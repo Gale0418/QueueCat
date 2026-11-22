@@ -61,7 +61,7 @@ export const en: LocaleMessages = {
   // Current Section
   currentSectionAria: "Current Download",
   noCurrentTitle: "No downloads currently in progress",
-  serialNote: "One file at a time, sequentially",
+  serialNote: "One item at a time per site",
   currentLabel: "Current File",
   reconcileStartedDownload: "Reconcile Started Download",
   manageInChrome: "Manage this download in Chrome",
@@ -71,6 +71,11 @@ export const en: LocaleMessages = {
   downloadProgressAria: "Download progress",
   unknownSize: "Unknown size",
   checkingSite: "Checking site status...",
+  lanePausedNotice: "This source is paused. Restart the queue or retry an item that needs attention.",
+  resumeLane: "Resume queue",
+  externalKatfileWait: "Another Katfile download is running in Chrome. The queue will continue when it finishes.",
+  laneRateLimitedNotice: "This site is limiting requests. Wait for the limit to clear, then retry the original item.",
+  retryRateLimitedItem: "Retry after limit clears",
 
   // Add Panel
   addPanelTitle: "Add Downloads",
@@ -271,7 +276,7 @@ export const en: LocaleMessages = {
   notifyCycleCompleteTitle: "QueueCat Queue Completed",
   notifyCycleCompleteMessage: "Katfile download batch has finished.",
   notifyNeedsHelpTitle: "QueueCat Needs Your Help",
-  notifyQueuePausedTitle: "QueueCat Paused Queue",
+  notifyQueuePausedTitle: "QueueCat Item Needs Attention",
   notifyTestTitle: "QueueCat Test Notification",
   notifyTestMessage: "Notification settings are working properly.",
 

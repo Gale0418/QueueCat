@@ -307,7 +307,7 @@ it("exposes both category selectors and announces status changes without repeati
   const secondary = document.querySelector(
     '.queue-row[data-id="test-download"] .file-info small',
   )!;
-  expect(secondary.textContent).toBe(literalReason);
+  expect(secondary.textContent).toBe(`Katfile · ${literalReason}`);
   expect(secondary.querySelector("img")).toBeNull();
   const writeText = vi.fn(async (_text: string) => {});
   Object.defineProperty(navigator, "clipboard", {

@@ -10,8 +10,18 @@ const REQUEST_TIMEOUT_MS = 65_000;
 const CLEANUP_TIMEOUT_MS = 5_000;
 const ARCHIVE_STAGE_TIMEOUT_MS = 65_000;
 const ARCHIVE_PACK_TIMEOUT_MS = 300_000;
+const LARGE_ARCHIVE_PACK_TIMEOUT_MS = 15 * 60_000;
 export const GALLERY_FETCH_TIMEOUT_MS = 60_000;
-const REFERER_RULE_ID = 42_017;
+const REFERER_RULE_IDS: Record<GallerySite, number> = {
+  hitomi: 42_017,
+  ehentai: 42_018,
+  nhentai: 42_019,
+  hentaifox: 42_020,
+  nozomi: 42_021,
+  danbooru: 42_022,
+  gelbooru: 42_023,
+  zerochan: 42_024,
+};
 
 const IMAGE_URL_PATTERN =
   /^https:\/\/w[12]\.gold-usergeneratedcontent\.net\/\d{1,16}\/\d{1,4}\/[0-9a-f]{64}\.webp$/;
@@ -398,7 +408,7 @@ export interface GalleryTransport {
       total: number;
       hashes: string[];
       names: string[];
-    }): Promise<{ url: string; bytes: number }>;
+    }, stagedBytes?: number): Promise<{ url: string; bytes: number }>;
     cleanup(key: string): Promise<void>;
   };
 }
@@ -408,13 +418,30 @@ export function createGalleryTransport(
 ): GalleryTransport {
   const requestTimeoutMs = timeouts.requestMs ?? REQUEST_TIMEOUT_MS;
   const cleanupTimeoutMs = timeouts.cleanupMs ?? CLEANUP_TIMEOUT_MS;
-  // One queue protects document creation, DNR lifetime, ownership, and idle close.
-  let queue = Promise.resolve<unknown>(undefined);
-  const runExclusive = <T>(operation: () => Promise<T>): Promise<T> => {
+  // Keep only document creation/idle close exclusive. Network work is per site.
+  let lifecycleQueue = Promise.resolve<unknown>(undefined);
+  let activeDocumentOperations = 0;
+  const runLifecycleExclusive = <T>(operation: () => Promise<T>): Promise<T> => {
+    const result = lifecycleQueue.then(operation, operation);
+    lifecycleQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
+  const siteQueues = new Map<GallerySite, Promise<unknown>>();
+  const runForSite = <T>(
+    site: GallerySite,
+    operation: () => Promise<T>,
+  ): Promise<T> => {
+    const queue = siteQueues.get(site) || Promise.resolve();
     const result = queue.then(operation, operation);
-    queue = result.then(
-      () => undefined,
-      () => undefined,
+    siteQueues.set(
+      site,
+      result.then(
+        () => undefined,
+        () => undefined,
+      ),
     );
     return result;
   };
@@ -442,6 +469,39 @@ export function createGalleryTransport(
     } catch (error) {
       // Another extension context may have completed creation between the query and call.
       if (!(await documentExists())) throw error;
+    }
+  }
+
+  async function closeDocumentIfIdle(): Promise<void> {
+    if (activeDocumentOperations || !(await documentExists())) return;
+    const result = await messageOffscreen(
+      {
+        type: MESSAGE_TYPE,
+        action: "status",
+        requestId: crypto.randomUUID(),
+      },
+      cleanupTimeoutMs,
+    );
+    if (result.ok && result.idle) await chrome.offscreen.closeDocument();
+  }
+
+  async function withDocument<T>(operation: () => Promise<T>): Promise<T> {
+    await runLifecycleExclusive(async () => {
+      await ensureDocument();
+      activeDocumentOperations++;
+    });
+    try {
+      return await operation();
+    } finally {
+      await runLifecycleExclusive(async () => {
+        activeDocumentOperations--;
+        try {
+          await closeDocumentIfIdle();
+        } catch (error) {
+          // Idle cleanup must not replace the transport/archive result.
+          console.error("QueueCat 圖庫 offscreen 閒置回收失敗", error);
+        }
+      });
     }
   }
 
@@ -475,13 +535,14 @@ export function createGalleryTransport(
     site: GallerySite,
     enabled: boolean,
   ): Promise<void> {
+    const ruleId = REFERER_RULE_IDS[site];
     await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [REFERER_RULE_ID],
+      removeRuleIds: [ruleId],
       ...(enabled
         ? {
             addRules: [
               {
-                id: REFERER_RULE_ID,
+                id: ruleId,
                 priority: 1,
                 action: {
                   type: "modifyHeaders" as const,
@@ -531,7 +592,6 @@ export function createGalleryTransport(
       cleanupTimeoutMs,
     );
     if (!result.ok) throw new Error(result.error || "gallery_cancel_failed");
-    if (result.idle) await chrome.offscreen.closeDocument();
   }
 
   async function archiveMessage<T>(
@@ -539,34 +599,35 @@ export function createGalleryTransport(
     data: Record<string, unknown>,
     timeoutMs: number,
   ): Promise<T> {
-    await ensureDocument();
-    // createDocument may resolve before a larger offscreen bundle registers
-    // its listener. Probe with a side-effect-free status request; never retry
-    // a staging/packing request merely because its response was ambiguous.
-    const deadline = Date.now() + cleanupTimeoutMs;
-    for (;;) {
-      try {
-        const ready = await messageOffscreen(
-          {
-            type: MESSAGE_TYPE,
-            action: "status",
-            requestId: crypto.randomUUID(),
-          },
-          cleanupTimeoutMs,
-        );
-        if (!ready?.ok) throw new Error("gallery_offscreen_not_ready");
-        break;
-      } catch (error) {
-        if (Date.now() >= deadline) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 50));
+    return withDocument(async () => {
+      // createDocument may resolve before a larger offscreen bundle registers
+      // its listener. Probe with a side-effect-free status request; never retry
+      // a staging/packing request merely because its response was ambiguous.
+      const deadline = Date.now() + cleanupTimeoutMs;
+      for (;;) {
+        try {
+          const ready = await messageOffscreen(
+            {
+              type: MESSAGE_TYPE,
+              action: "status",
+              requestId: crypto.randomUUID(),
+            },
+            cleanupTimeoutMs,
+          );
+          if (!ready?.ok) throw new Error("gallery_offscreen_not_ready");
+          break;
+        } catch (error) {
+          if (Date.now() >= deadline) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
       }
-    }
-    const result = await messageOffscreen(
-      { type: ARCHIVE_MESSAGE_TYPE, action, ...data },
-      timeoutMs,
-    );
-    if (!result.ok) throw new Error(result.error || "gallery_archive_failed");
-    return result as T;
+      const result = await messageOffscreen(
+        { type: ARCHIVE_MESSAGE_TYPE, action, ...data },
+        timeoutMs,
+      );
+      if (!result.ok) throw new Error(result.error || "gallery_archive_failed");
+      return result as T;
+    });
   }
 
   async function withArchiveSource<T>(
@@ -609,18 +670,7 @@ export function createGalleryTransport(
       sender.url !== documentUrl
     )
       return false;
-    void runExclusive(async () => {
-      if (!(await documentExists())) return;
-      const result = await messageOffscreen(
-        {
-          type: MESSAGE_TYPE,
-          action: "status",
-          requestId: crypto.randomUUID(),
-        },
-        cleanupTimeoutMs,
-      );
-      if (result.ok && result.idle) await chrome.offscreen.closeDocument();
-    }).catch((error) =>
+    void runLifecycleExclusive(closeDocumentIfIdle).catch((error) =>
       console.error("QueueCat 圖庫 offscreen 閒置回收失敗", error),
     );
     return false;
@@ -628,10 +678,9 @@ export function createGalleryTransport(
 
   return {
     prepare(url: string): Promise<string> {
-      return runExclusive(async () => {
+      return runForSite("hitomi", () => withDocument(async () => {
         if (!isSafeGalleryImageUrl(url))
           throw new Error("gallery_invalid_image_url");
-        await ensureDocument();
         const requestId = crypto.randomUUID();
         let blobUrl: string | undefined;
         let operationError: unknown;
@@ -676,44 +725,63 @@ export function createGalleryTransport(
           throw ruleCleanupError;
         }
         return blobUrl!;
-      });
+      }));
     },
 
     release(blobUrl: string): Promise<void> {
-      return runExclusive(async () => {
-        if (!isExtensionBlobUrl(blobUrl, extensionOrigin)) return;
-        if (!(await documentExists())) return;
-        const result = await messageOffscreen(
-          {
-            type: MESSAGE_TYPE,
-            action: "release",
-            requestId: crypto.randomUUID(),
-            blobUrl,
-          },
-          cleanupTimeoutMs,
-        );
-        if (!result.ok)
-          throw new Error(result.error || "gallery_release_failed");
-        if (result.idle) await chrome.offscreen.closeDocument();
-      });
+      if (!isExtensionBlobUrl(blobUrl, extensionOrigin))
+        return Promise.resolve();
+      return (async () => {
+        const acquired = await runLifecycleExclusive(async () => {
+          if (!(await documentExists())) return false;
+          activeDocumentOperations++;
+          return true;
+        });
+        // A stale Blob URL must not create a new offscreen document just to release it.
+        if (!acquired) return;
+        try {
+          const result = await messageOffscreen(
+            {
+              type: MESSAGE_TYPE,
+              action: "release",
+              requestId: crypto.randomUUID(),
+              blobUrl,
+            },
+            cleanupTimeoutMs,
+          );
+          if (!result.ok)
+            throw new Error(result.error || "gallery_release_failed");
+        } finally {
+          await runLifecycleExclusive(async () => {
+            activeDocumentOperations--;
+            try {
+              await closeDocumentIfIdle();
+            } catch (error) {
+              console.error("QueueCat 圖庫 offscreen 閒置回收失敗", error);
+            }
+          });
+        }
+      })();
     },
     archive: {
       stagePage(input): Promise<{ staged: number; bytes: number }> {
-        return runExclusive(() =>
+        const site = input.site ?? "hitomi";
+        return runForSite(site, () =>
           withArchiveSource(input.site ?? "hitomi", input.url, () =>
             archiveMessage("stagePage", { input }, ARCHIVE_STAGE_TIMEOUT_MS),
           ),
         );
       },
-      pack(input): Promise<{ url: string; bytes: number }> {
-        return runExclusive(() =>
-          archiveMessage("pack", { input }, ARCHIVE_PACK_TIMEOUT_MS),
-        );
+      pack(input, stagedBytes = 0): Promise<{ url: string; bytes: number }> {
+        const timeout = stagedBytes > 2 * 1024 ** 3
+          ? LARGE_ARCHIVE_PACK_TIMEOUT_MS
+          : ARCHIVE_PACK_TIMEOUT_MS;
+        return archiveMessage("pack", { input }, timeout);
       },
       cleanup(key): Promise<void> {
-        return runExclusive(async () => {
-          await archiveMessage("cleanup", { key }, cleanupTimeoutMs);
-        });
+        return archiveMessage("cleanup", { key }, cleanupTimeoutMs).then(
+          () => undefined,
+        );
       },
     },
   };

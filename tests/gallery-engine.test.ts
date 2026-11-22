@@ -552,7 +552,7 @@ describe("Hitomi 圖庫佇列引擎", () => {
     expect(f.state!.items[0].gallery!.folder).not.toBe(oldFolder);
   });
 
-  it("requires confirmed forget-and-pause without resending an ambiguous handoff", async () => {
+  it("pauses only the affected source when forgetting an ambiguous handoff", async () => {
     const at = 1_800_000_000_000;
     const url = imageUrlFor(baseManifest.images[0]);
     const f = fixture(handoffState(at, url));
@@ -589,10 +589,11 @@ describe("Hitomi 圖庫佇列引擎", () => {
       id: "item-1",
       confirmUncertain: true,
     });
-    expect(f.state?.running).toBe(false);
-    expect(f.state?.activeId).toBeUndefined();
+    expect(f.state?.running).toBe(true);
+    expect(f.state?.pausedLanes).toEqual(["hitomi"]);
     expect(f.state?.items).toHaveLength(1);
-    expect(f.state?.items[0].status).toBe("queued");
+    expect(f.state?.activeIds).toEqual({ katfile: f.state?.items[0].id });
+    expect(f.state?.items[0].status).toBe("preparing");
     expect(f.options).toHaveLength(0);
     expect(f.downloads).toHaveLength(2);
     expect(f.canceled).toHaveLength(0);
@@ -622,7 +623,7 @@ describe("Hitomi 圖庫佇列引擎", () => {
     expect(f.options).toHaveLength(0);
   });
 
-  it("queues a gallery retry behind an already active Katfile item", async () => {
+  it("starts a manual gallery retry while Katfile is active", async () => {
     const f = fixture();
     f.setImageUrl(() => {
       throw new Error("offline");
@@ -637,9 +638,9 @@ describe("Hitomi 圖庫佇列引擎", () => {
     expect(f.state?.activeId).toBe(katfile.id);
     f.setImageUrl(imageUrlFor);
     await f.engine.command({ kind: "retry", id: gallery.id });
-    expect(f.state?.activeId).toBe(katfile.id);
-    expect(f.state?.items[0].status).toBe("queued");
-    expect(f.options).toHaveLength(0);
+    expect(f.state?.activeIds).toEqual({ katfile: katfile.id, hitomi: gallery.id });
+    expect(f.state?.items[0].status).toBe("downloading");
+    expect(f.options).toHaveLength(1);
   });
 
   it("immediately advances the queue after safely removing a blocked gallery", async () => {

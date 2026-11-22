@@ -65,6 +65,11 @@ export interface LocaleMessages {
   downloadProgressAria: string;
   unknownSize: string;
   checkingSite: string;
+  lanePausedNotice: string;
+  resumeLane: string;
+  externalKatfileWait: string;
+  laneRateLimitedNotice: string;
+  retryRateLimitedItem: string;
 
   // Add Panel
   addPanelTitle: string;

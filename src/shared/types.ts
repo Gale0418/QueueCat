@@ -1,4 +1,7 @@
 import type { LanguagePreference } from "./language";
+import type { QueueLane } from "./queue-lanes";
+
+export type { QueueLane } from "./queue-lanes";
 
 export type ItemStatus =
   | "queued"
@@ -106,7 +109,11 @@ export interface Settings {
 export interface AppState {
   version: 1;
   running: boolean;
+  /** Compatibility view of the first active item for older clients. */
   activeId?: string;
+  activeIds?: Partial<Record<QueueLane, string>>;
+  /** Sources stopped by a site limit or an unverified handoff. */
+  pausedLanes?: QueueLane[];
   hostNotBefore?: number;
   items: QueueItem[];
   settings: Settings;
@@ -115,6 +122,7 @@ export interface AppState {
   externalDownloadId?: number;
   /** Removed records whose Chrome downloads still gate sequential work. */
   detachedDownloadIds?: number[];
+  detachedEhentaiDownloadIds?: number[];
   externalWaitReason?: string;
   externalTransfer?: Pick<
     QueueItem,
@@ -146,7 +154,11 @@ export type Command =
   | { kind: "adopt-download"; id: string; downloadId: number }
   | { kind: "clear-complete" }
   | { kind: "show-file"; id: string }
-  | { kind: "open-manager"; section?: "add" | "settings" | "reconcile" }
+  | {
+      kind: "open-manager";
+      section?: "add" | "settings" | "reconcile";
+      itemId?: string;
+    }
   | { kind: "open-downloads" }
   | { kind: "settings"; settings: Partial<Settings> }
   | { kind: "test-notification" }

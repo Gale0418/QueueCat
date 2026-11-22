@@ -9,7 +9,8 @@ import { galleryArchiveFilenames } from "../shared/gallery-filenames";
 import { isGalleryMediaUrl, type GallerySite } from "../shared/gallery-sources";
 
 export const MAX_GALLERY_PAGES = 2_000;
-export const MAX_GALLERY_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
+export const MAX_GALLERY_ARCHIVE_BYTES = 8 * 1024 * 1024 * 1024;
+const LEGACY_ZIP64_THRESHOLD_BYTES = 2 * 1024 * 1024 * 1024;
 const ROOT = "queuecat-archives";
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -66,6 +67,35 @@ type Receipt = {
 
 function fail(code: string): never {
   throw new Error(code);
+}
+function isStorageFull(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current = error;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const candidate = current as { name?: unknown; code?: unknown; cause?: unknown };
+    if (
+      candidate.name === "QuotaExceededError" ||
+      candidate.name === "ENOSPC" ||
+      candidate.code === "ENOSPC"
+    )
+      return true;
+    current = candidate.cause;
+  }
+  return false;
+}
+function storageFailure(error: unknown): never {
+  if (error instanceof Error && error.message.startsWith("gallery_archive_"))
+    throw error;
+  fail(isStorageFull(error) ? "gallery_archive_storage_full" : "gallery_archive_failed");
+}
+async function removeStalePart(dir: ArchiveDirectoryHandle): Promise<void> {
+  try {
+    await dir.removeEntry("gallery.zip.part");
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotFoundError") return;
+    storageFailure(error);
+  }
 }
 async function imageExtension(
   blob: Blob,
@@ -156,21 +186,6 @@ async function loadReceipt(
       receipt.total !== total ||
       !Array.isArray(receipt.entries) ||
       receipt.entries.length > total ||
-      stagedBytes > MAX_GALLERY_ARCHIVE_BYTES ||
-      (receipt.ready !== undefined &&
-        (!receipt.ready ||
-          !Number.isSafeInteger(receipt.ready.size) ||
-          receipt.ready.size < 1 ||
-          receipt.ready.size > MAX_GALLERY_ARCHIVE_BYTES ||
-          !Array.isArray(receipt.ready.hashes) ||
-          receipt.ready.hashes.length !== total ||
-          receipt.ready.hashes.some((hash) => !HASH.test(hash)) ||
-          (receipt.ready.names !== undefined &&
-            (!Array.isArray(receipt.ready.names) ||
-              receipt.ready.names.length !== total ||
-              receipt.ready.names.some(
-                (name) => typeof name !== "string",
-              ))))) ||
       receipt.entries.some(
         (entry, index) =>
           entry.index !== index ||
@@ -184,12 +199,32 @@ async function loadReceipt(
       )
     )
       fail("gallery_archive_receipt_mismatch");
+    if (!Number.isSafeInteger(stagedBytes) || stagedBytes > MAX_GALLERY_ARCHIVE_BYTES)
+      fail("gallery_archive_size_limit");
+    if (receipt.ready !== undefined) {
+      if (
+        !receipt.ready ||
+        !Number.isSafeInteger(receipt.ready.size) ||
+        receipt.ready.size < 1 ||
+        !Array.isArray(receipt.ready.hashes) ||
+        receipt.ready.hashes.length !== total ||
+        receipt.ready.hashes.some((hash) => !HASH.test(hash)) ||
+        (receipt.ready.names !== undefined &&
+          (!Array.isArray(receipt.ready.names) ||
+            receipt.ready.names.length !== total ||
+            receipt.ready.names.some((name) => typeof name !== "string")))
+      )
+        fail("gallery_archive_receipt_mismatch");
+      if (receipt.ready.size > MAX_GALLERY_ARCHIVE_BYTES)
+        fail("gallery_archive_size_limit");
+    }
     return receipt;
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("gallery_archive_"))
       throw error;
     if (error instanceof DOMException && error.name === "NotFoundError")
       return { version: 1, fingerprint, total, entries: [] };
+    if (error instanceof DOMException || isStorageFull(error)) storageFailure(error);
     fail("gallery_archive_receipt_invalid");
   }
 }
@@ -208,6 +243,8 @@ async function readVerifiedPage(
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("gallery_archive_"))
       throw error;
+    if ((error instanceof DOMException && error.name !== "NotFoundError") || isStorageFull(error))
+      storageFailure(error);
     fail("gallery_archive_receipt_mismatch");
   }
 }
@@ -215,6 +252,34 @@ async function writeBlob(file: ArchiveFileHandle, blob: Blob): Promise<void> {
   const writer = await file.createWritable();
   const stream = blob.stream().pipeTo(writer);
   await stream;
+}
+function sizeLimitedWritable(
+  writable: WritableStream<Uint8Array>,
+  maxBytes: number,
+): {
+  stream: WritableStream<Uint8Array>;
+  abort(reason?: unknown): Promise<void>;
+} {
+  const writer = writable.getWriter();
+  let bytes = 0;
+  return {
+    stream: new WritableStream<Uint8Array>({
+      write(chunk) {
+        const next = bytes + chunk.byteLength;
+        if (!Number.isSafeInteger(next) || next > maxBytes)
+          fail("gallery_archive_size_limit");
+        bytes = next;
+        return writer.write(chunk);
+      },
+      close() {
+        return writer.close();
+      },
+      abort(reason) {
+        return writer.abort(reason);
+      },
+    }),
+    abort: (reason) => writer.abort(reason),
+  };
 }
 async function persistReceipt(
   dir: ArchiveDirectoryHandle,
@@ -226,8 +291,8 @@ async function persistReceipt(
       file,
       new Blob([JSON.stringify(receipt)], { type: "application/json" }),
     );
-  } catch {
-    fail("gallery_archive_quota");
+  } catch (error) {
+    storageFailure(error);
   }
 }
 
@@ -297,8 +362,8 @@ export function createArchiveManager(
           let dir: ArchiveDirectoryHandle;
           try {
             dir = await itemDir(input.key);
-          } catch {
-            fail("gallery_archive_quota");
+          } catch (error) {
+            storageFailure(error);
           }
           const receipt = await loadReceipt(
             dir!,
@@ -310,29 +375,11 @@ export function createArchiveManager(
             const prior = receipt.entries[input.index];
             if (prior.sourceHash !== sourceHash)
               fail("gallery_archive_receipt_mismatch");
-            try {
-              const page = await (
-                await dir!.getFileHandle(
-                  `page-${input.index}${prior.extension || ".webp"}`,
-                )
-              ).getFile();
-              if (
-                page.size !== prior.size ||
-                (await digest(page)) !== prior.contentSHA
-              )
-                fail("gallery_archive_receipt_mismatch");
-              return {
-                staged: receipt.entries.length,
-                bytes: receipt.entries.reduce((n, e) => n + e.size, 0),
-              };
-            } catch (error) {
-              if (
-                error instanceof Error &&
-                error.message.startsWith("gallery_archive_")
-              )
-                throw error;
-              fail("gallery_archive_receipt_mismatch");
-            }
+            await readVerifiedPage(dir, input.index, prior);
+            return {
+              staged: receipt.entries.length,
+              bytes: receipt.entries.reduce((n, e) => n + e.size, 0),
+            };
           }
           if (input.index !== receipt.entries.length)
             fail("gallery_archive_stage_missing");
@@ -344,8 +391,12 @@ export function createArchiveManager(
             (n, entry) => n + entry.size,
             0,
           );
-          if (stagedBytes + blob.size > MAX_GALLERY_ARCHIVE_BYTES)
-            fail("gallery_archive_limit");
+          const nextBytes = stagedBytes + blob.size;
+          if (
+            !Number.isSafeInteger(nextBytes) ||
+            nextBytes > MAX_GALLERY_ARCHIVE_BYTES
+          )
+            fail("gallery_archive_size_limit");
           const contentSHA = await digest(blob);
           try {
             await writeBlob(
@@ -354,8 +405,8 @@ export function createArchiveManager(
               }),
               blob,
             );
-          } catch {
-            fail("gallery_archive_quota");
+          } catch (error) {
+            storageFailure(error);
           }
           receipt.entries.push({
             index: input.index,
@@ -393,9 +444,14 @@ export function createArchiveManager(
             )
           )
             fail("gallery_archive_limit");
-          const dir = await itemDir(input.key, false).catch(() =>
-            fail("gallery_archive_stage_missing"),
-          );
+          let dir: ArchiveDirectoryHandle;
+          try {
+            dir = await itemDir(input.key, false);
+          } catch (error) {
+            if (error instanceof DOMException && error.name === "NotFoundError")
+              fail("gallery_archive_stage_missing");
+            storageFailure(error);
+          }
           const receipt = await loadReceipt(
             dir,
             input.fingerprint,
@@ -415,8 +471,9 @@ export function createArchiveManager(
             const entry = receipt.entries[i];
             if (entry.sourceHash !== normalizedHashes[i])
               fail("gallery_archive_receipt_mismatch");
-            const file = await readVerifiedPage(dir, i, entry);
-            bytes += file.size;
+            bytes += entry.size;
+            if (!Number.isSafeInteger(bytes) || bytes > MAX_GALLERY_ARCHIVE_BYTES)
+              fail("gallery_archive_size_limit");
           }
           if (
             receipt.ready &&
@@ -424,22 +481,40 @@ export function createArchiveManager(
             JSON.stringify(receipt.ready.names) === JSON.stringify(names)
           ) {
             const existingUrl = urls.get(input.key);
-            if (existingUrl)
+            if (existingUrl) {
+              // Keep the existing in-memory URL reuse contract and revalidate
+              // each staged page once before trusting that cached result.
+              for (let i = 0; i < input.total; i++)
+                await readVerifiedPage(dir, i, receipt.entries[i]);
               return { url: existingUrl, bytes: receipt.ready.size };
+            }
           }
-          if (bytes > MAX_GALLERY_ARCHIVE_BYTES) fail("gallery_archive_limit");
-          const outHandle = await dir.getFileHandle("gallery.zip.part", {
-            create: true,
-          });
-          const writable = await outHandle.createWritable();
-          const writer = new ZipWriter(writable, {
-            level: 0,
-            useWebWorkers: false,
-            zip64: false,
-            bufferedWrite: false,
-          });
+          // Remove only this item's obsolete pre-streaming temporary output.
+          await removeStalePart(dir);
+          let abortOutput: ((reason?: unknown) => Promise<void>) | undefined;
           try {
+            const output = await dir.getFileHandle("gallery.zip", {
+              create: true,
+            });
+            const limited = sizeLimitedWritable(
+              await output.createWritable(),
+              MAX_GALLERY_ARCHIVE_BYTES,
+            );
+            abortOutput = limited.abort;
+            const writer = new ZipWriter(
+              limited.stream,
+              {
+                level: 0,
+                useWebWorkers: false,
+                // Enable Zip64 above the former 2 GiB boundary so offsets and
+                // the directory stay representable near and beyond 4 GiB.
+                zip64: bytes > LEGACY_ZIP64_THRESHOLD_BYTES,
+                bufferedWrite: false,
+              },
+            );
             for (let i = 0; i < input.total; i++) {
+              // Verify the staged bytes and feed the same File to zip.js; do
+              // not hash/read every page in a separate preflight pass.
               const page = await readVerifiedPage(dir, i, receipt.entries[i]);
               await writer.add(names[i], new BlobReader(page), {
                 level: 0,
@@ -447,41 +522,33 @@ export function createArchiveManager(
                 compressionMethod: 0,
               });
             }
+            // OPFS publishes the replacement file only when this close succeeds.
             await writer.close();
           } catch (error) {
-            await writable.abort(error).catch(() => undefined);
-            await dir.removeEntry("gallery.zip.part").catch(() => undefined);
-            throw error instanceof Error &&
-              error.message.startsWith("gallery_archive_")
-              ? error
-              : new Error("gallery_archive_failed");
+            await abortOutput?.(error).catch(() => undefined);
+            storageFailure(error);
           }
-          const part = await outHandle.getFile();
-          if (part.size > MAX_GALLERY_ARCHIVE_BYTES) {
-            await dir.removeEntry("gallery.zip.part").catch(() => undefined);
-            fail("gallery_archive_limit");
-          }
+          let completed: File;
           try {
-            await writeBlob(
-              await dir.getFileHandle("gallery.zip", { create: true }),
-              part,
-            );
-            await dir.removeEntry("gallery.zip.part");
-            receipt.ready = {
-              size: part.size,
-              hashes: normalizedHashes,
-              names,
-            };
-            await persistReceipt(dir, receipt);
-          } catch {
-            fail("gallery_archive_quota");
+            completed = await (await dir.getFileHandle("gallery.zip")).getFile();
+          } catch (error) {
+            storageFailure(error);
           }
-          const completed = await (
-            await dir.getFileHandle("gallery.zip")
-          ).getFile();
-          const url = URL.createObjectURL(
-            new Blob([completed], { type: "application/zip" }),
-          );
+          if (
+            !Number.isSafeInteger(completed.size) ||
+            completed.size > MAX_GALLERY_ARCHIVE_BYTES
+          )
+            fail("gallery_archive_size_limit");
+          receipt.ready = {
+            size: completed.size,
+            hashes: normalizedHashes,
+            names,
+          };
+          await persistReceipt(dir, receipt);
+          const zip = completed.type === "application/zip"
+            ? completed
+            : completed.slice(0, completed.size, "application/zip");
+          const url = URL.createObjectURL(zip);
           const previousUrl = urls.get(input.key);
           if (previousUrl) URL.revokeObjectURL(previousUrl);
           urls.set(input.key, url);

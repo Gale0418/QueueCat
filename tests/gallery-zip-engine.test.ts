@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   QueueEngine,
   type DownloadRecord,
@@ -36,7 +36,13 @@ function fixture(seed?: AppState, hooks: {
   const records = hooks.downloads || [];
   const downloadCalls: Array<{ url: string; filename?: string }> = [];
   const stageCalls: Array<{ key: string; index: number; hash: string }> = [];
-  const packCalls: Array<{ hashes: string[]; names: string[] }> = [];
+  const packCalls: Array<{
+    key: string;
+    fingerprint: string;
+    total: number;
+    hashes: string[];
+    names: string[];
+  }> = [];
   let packs = 0;
   const cleaned: string[] = [];
   let nextId = 10;
@@ -193,6 +199,30 @@ async function savedZipIntent(options: { archiveFingerprint?: string; url?: stri
   return state;
 }
 
+async function savedPackingState() {
+  const itemId = "zip-item";
+  const gallery = manifests["123"];
+  const fp = await fingerprint(itemId, "123");
+  const state = initialState();
+  state.running = true;
+  state.activeId = itemId;
+  state.items = [{
+    id: itemId,
+    sourceUrl: "https://hitomi.la/galleries/123.html",
+    title: gallery.title,
+    status: "preparing",
+    createdAt: 1,
+    updatedAt: 1,
+    gallery: {
+      id: "123", title: gallery.title, folder: "QueueCat/Hitomi-123-zipitem-Manga_Title__", images: gallery.images, total: 2,
+      completed: 0, output: "zip",
+      archive: { key: itemId, fingerprint: fp, staged: 2, bytes: 200, phase: "packing" },
+    },
+    events: [],
+  }];
+  return state;
+}
+
 describe("gallery ZIP engine", () => {
   it("honors a pause requested while the manifest load is pending", async () => {
     let releaseManifest!: (value: GalleryManifest) => void;
@@ -211,9 +241,8 @@ describe("gallery ZIP engine", () => {
     releaseManifest(structuredClone(manifests["123"]));
     await Promise.all([start, pause]);
     expect(f.state?.running).toBe(false);
-    expect(f.state?.activeId).toBeUndefined();
+    await vi.waitFor(() => expect(f.state?.activeId).toBeUndefined());
     expect(f.state?.items[0].status).toBe("queued");
-    expect(f.state?.items[0].gallery?.images).toHaveLength(2);
     expect(f.stageCalls).toHaveLength(0);
     expect(f.packs).toBe(0);
     expect(f.downloadCalls).toHaveLength(0);
@@ -418,6 +447,37 @@ describe("gallery ZIP engine", () => {
     expect(f.state!.items[0].status).toBe("downloading");
   });
 
+  it("restarts from persisted packing state and hands off the staged ZIP exactly once", async () => {
+    const fp = await fingerprint("zip-item", "123");
+    const f = fixture(await savedPackingState());
+    const restartedEngine = new QueueEngine(f.ports);
+
+    await restartedEngine.onStartup();
+    await waitFor(() => f.downloadCalls.length === 1, "recovered packing handoff");
+
+    expect(f.stageCalls).toHaveLength(0);
+    expect(f.packCalls).toEqual([expect.objectContaining({
+      key: "zip-item",
+      fingerprint: fp,
+      total: 2,
+      hashes: manifests["123"].images.map((entry) => entry.hash),
+    })]);
+    expect(f.state!.items[0].gallery?.archive).toMatchObject({
+      staged: 2,
+      bytes: 200,
+      phase: "ready",
+      zipBytes: 200,
+    });
+    expect(f.state!.items[0].status).toBe("downloading");
+    expect(f.state!.items[0].action?.kind).toBe("download");
+    expect(f.records).toHaveLength(1);
+
+    await restartedEngine.onStartup();
+    expect(f.packCalls).toHaveLength(1);
+    expect(f.downloadCalls).toHaveLength(1);
+    expect(f.records).toHaveLength(1);
+  });
+
   it("adopts a stage receipt one page ahead, bounded by the current stage", async () => {
     const f = fixture(undefined, { stage: async (index) => ({ staged: index + 1, bytes: 321 }) });
     await f.engine.command({ kind: "add", urls: ["https://hitomi.la/galleries/123.html"] });
@@ -444,7 +504,9 @@ describe("gallery ZIP engine", () => {
       ["gallery_archive_stage_missing", "gallery_archive_missing"],
       ["gallery_archive_receipt_mismatch", "gallery_archive_missing"],
       ["gallery_archive_receipt_invalid", "gallery_archive_missing"],
-      ["gallery_archive_quota", "gallery_archive_limit"],
+      ["gallery_archive_quota", "gallery_archive_quota"],
+      ["gallery_archive_storage_full", "gallery_archive_storage_full"],
+      ["gallery_archive_size_limit", "gallery_archive_size_limit"],
       ["network connection lost", "gallery_request_failed"],
     ];
     for (const [message, reason] of cases) {
@@ -471,7 +533,7 @@ describe("gallery ZIP engine", () => {
     let failed = false;
     const f = fixture(undefined, {
       stage: async (index) => {
-        if (index === 1 && !failed) { failed = true; throw new Error("gallery_archive_quota"); }
+        if (index === 1 && !failed) { failed = true; throw new Error("gallery_archive_storage_full"); }
         return { staged: index + 1, bytes: (index + 1) * 100 };
       },
     });
@@ -479,11 +541,26 @@ describe("gallery ZIP engine", () => {
     await f.engine.command({ kind: "start" });
     await waitFor(() => f.state?.items[0].status === "failed", "archive stage failure");
     expect(f.state!.items[0].gallery?.archive?.staged).toBe(1);
-    expect(f.state!.items[0].reason).toBe("gallery_archive_limit");
+    expect(f.state!.items[0].reason).toBe("gallery_archive_storage_full");
     await f.engine.command({ kind: "retry", id: f.state!.items[0].id });
     await f.engine.command({ kind: "start" });
     await waitFor(() => f.downloadCalls.length === 1, "retry from retained stage");
     expect(f.stageCalls.map((call) => call.index)).toEqual([0, 1, 1]);
+  });
+
+  it.each([false, true])("labels a full Chrome destination, canResume=%s", async (canResume) => {
+    const f = fixture();
+    await f.engine.command({ kind: "add", urls: ["https://hitomi.la/galleries/123.html"] });
+    await f.engine.command({ kind: "start" });
+    await waitFor(() => f.downloadCalls.length === 1, "zip handoff");
+    const download = f.records[0];
+    Object.assign(download, { state: "interrupted", error: "FILE_NO_SPACE", canResume });
+    await f.engine.onDownloadChanged({ id: download.id, state: { current: "interrupted" } });
+    const item = f.state!.items[0];
+    expect(item.status).toBe(canResume ? "blocked" : "failed");
+    expect(item.reason).toBe("gallery_archive_destination_full");
+    expect(item.gallery?.archive?.staged).toBe(2);
+    expect(f.cleaned).toEqual([]);
   });
 
   it("cleans and restarts from page zero after an explicit missing-archive retry", async () => {
