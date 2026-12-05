@@ -1273,7 +1273,7 @@ try {
       await manager.locator("#first-promise").waitFor({ state: "visible" });
       assert.equal(
         await manager.locator("#status-title").innerText(),
-        "把等待，交給貓貓。",
+        "讓貓貓幫你排隊吧！",
       );
       assert.equal(await manager.locator("#first-promise li").count(), 3);
       await manager.screenshot({

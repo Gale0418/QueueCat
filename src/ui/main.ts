@@ -240,17 +240,18 @@ const html = (el: Element, value: string) => {
 };
 const btn = (name: string, label: string, action: string, extra = "") =>
   `<button class="${extra}" data-action="${action}">${icon(name)}<span>${label}</span></button>`;
-app.innerHTML = `${preview ? `<div class="preview-bar">離線介面預覽 · 不會開始下載 <label>情境 <select id="scenario"><option value="empty">空佇列</option><option value="downloading">下載中</option><option value="waiting">網站等待</option><option value="verification">需要驗證</option><option value="blocked">下載中斷</option><option value="unknown-size">大小未知</option><option value="long-name">長檔名</option><option value="complete">全部完成</option></select></label></div>` : ""}
+app.innerHTML = `${preview ? `<div class="preview-bar">離線介面預覽 · 不會開始下載 <label>情境 <select id="scenario"><option value="empty">空佇列</option><option value="downloading">下載中</option><option value="waiting">網站等待</option><option value="verification">需要驗證</option><option value="blocked">交接不明</option><option value="unknown-size">大小未知</option><option value="long-name">長檔名</option><option value="complete">全部完成</option></select></label></div>` : ""}
 <div class="app-shell">
-<aside class="sidebar"><a class="brand" href="manager.html">${icon("cat")}<span>QueueCat<span class="brand-dot">.</span></span></a><p class="brand-note">等待有人顧，時間留給你。</p><nav aria-label="主要導覽"><button data-filter="queue" class="nav-button selected">${icon("list")}下載佇列 <span id="nav-count"></span></button><button data-filter="attention" class="nav-button">${icon("alert")}待處理 <span id="attention-count"></span></button><button data-filter="complete" class="nav-button">${icon("check")}已完成 <span id="complete-count"></span></button></nav><div class="sidebar-bottom">${btn("folder", "Chrome 下載紀錄", "downloads")}${btn("settings", "偏好設定", "settings")}<div class="local-note"><span class="small-dot"></span>網址與紀錄，只留在這台電腦</div></div></aside>
-<main class="main"><header class="topbar"><div class="popup-brand brand">${icon("cat")}QueueCat<span class="brand-dot">.</span></div><div class="breadcrumb">我的下載空間 <span>/</span> <span id="provider-breadcrumb" data-raw>Katfile</span></div><div class="top-actions">${popup ? `<span class="host-chip" id="provider-chip" data-raw>Katfile</span>` + btn("settings", "設定", "settings", "icon-button") : `<span class="host-chip" id="provider-chip" data-raw>Katfile</span>` + btn("settings", "設定", "settings", "icon-button top-settings")}</div></header>
+<aside class="sidebar"><a class="brand" href="manager.html"><img class="icon brand-icon" src="/icons/queuecat.svg" width="38" height="38" alt="" aria-hidden="true"><span>QueueCat<span class="brand-dot">.</span></span></a><p class="brand-note">貼好連結就能去忙，倒數貓貓顧。</p><nav aria-label="主要導覽"><button data-filter="queue" class="nav-button selected">${icon("list")}下載佇列 <span id="nav-count"></span></button><button data-filter="attention" class="nav-button">${icon("alert")}待處理 <span id="attention-count"></span></button><button data-filter="complete" class="nav-button">${icon("check")}已完成 <span id="complete-count"></span></button></nav><div class="sidebar-bottom">${btn("folder", "Chrome 下載紀錄", "downloads")}${btn("settings", "偏好設定", "settings")}<div class="local-note"><span class="small-dot"></span>資料僅存於本機</div></div></aside>
+<main class="main"><header class="topbar"><div class="popup-brand brand"><img class="icon brand-icon" src="/icons/queuecat.svg" width="30" height="30" alt="" aria-hidden="true">QueueCat<span class="brand-dot">.</span></div><div class="breadcrumb">下載管理 <span>/</span> <span id="provider-breadcrumb" data-raw>Katfile</span></div><div class="top-actions">${popup ? `<span class="host-chip" id="provider-chip" data-raw>Katfile</span>` + btn("settings", "設定", "settings", "icon-button") : `<span class="host-chip" id="provider-chip" data-raw>Katfile</span>` + btn("settings", "設定", "settings", "icon-button top-settings")}</div></header>
 <div id="status-announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-<section class="companion" aria-labelledby="status-title"><div class="companion-text"><div class="status-indicator"><span class="small-dot"></span><span id="run-label">正在休息</span></div><h1 id="status-title">把等待，交給貓貓。</h1><p id="status-subtitle">${e(gc("addHint"))}</p><div class="companion-actions" id="hero-actions"></div></div><img id="mascot" class="mascot" src="/assets/cat-sleep-v3.png" width="220" height="220" alt="熟睡的貓娘小管家"></section>
-<ul id="first-promise" class="first-promise" aria-label="QueueCat 幫你做的事" hidden><li><strong>整串貼上</strong><span>多個網址，依序處理</span></li><li><strong>放心去忙</strong><span>網站倒數交給貓貓</span></li><li><strong>需要你再回來</strong><span>驗證或狀態不明時接手</span></li></ul><section id="current" class="current" aria-label="目前下載"></section>
+<section class="companion" aria-labelledby="status-title"><div class="companion-text"><div class="status-indicator"><span class="small-dot"></span><span id="run-label">貓貓休息中</span></div><h1 id="status-title">讓貓貓幫你排隊吧！</h1><p id="status-subtitle">${e(gc("addHint"))}</p><div class="companion-actions" id="hero-actions"></div></div><div class="hero-sparkles" aria-hidden="true"><span></span><span></span><span></span><span></span></div><img id="mascot" class="mascot" src="/assets/cat-sleep-v3.png" width="220" height="220" alt="熟睡的貓娘小管家"></section>
+<ul id="first-promise" class="first-promise" aria-label="QueueCat 幫你做的事" hidden><li><strong>批次貼上</strong><span>一次貼多筆網址自動排好</span></li><li><strong>自動顧倒數</strong><span>免開著網頁傻等冷卻</span></li><li><strong>需要時通知</strong><span>跳驗證或異常再通知接手</span></li></ul><section id="current" class="current" aria-label="目前下載"></section>
 <section id="reconcile-panel" class="inline-panel" hidden></section><section id="add-panel" class="inline-panel" hidden><div class="panel-heading"><h2>新增下載</h2><button data-action="close-add" class="icon-button" aria-label="收起新增網址">${icon("close")}</button></div><p>${e(gc("addHint"))}</p><button id="read-source-tabs" class="secondary" data-action="read-source-tabs" ${preview ? "disabled" : ""}>從分頁加入</button><section id="source-tabs-panel" aria-label="支援來源分頁" hidden></section><label for="url-input" class="sr-only">${e(gc("linkLabel"))}</label><textarea id="url-input" aria-label="${e(gc("linkLabel"))}" aria-keyshortcuts="Control+Enter Meta+Enter" rows="5" placeholder="${e(gc("addPlaceholder"))}" spellcheck="false"></textarea><div id="ehentai-add-mode" hidden>${ehentaiModeOptions("ehentai-add-mode-choice", "reader", true)}</div><div class="extraction-options"><label class="extraction-toggle"><input id="extract-after-download" type="checkbox"><span id="extract-label"></span></label><span id="gallery-extraction-hint" hidden>${e(gc("extractionNotSupported"))}</span><label id="batch-password-wrap" class="batch-password" for="batch-password" hidden><span id="batch-password-label"></span><input id="batch-password" type="password" autocomplete="new-password" aria-describedby="batch-password-hint"><small id="batch-password-hint"></small></label></div><div id="url-preview" class="url-preview"></div><div class="panel-footer"><span>只加入清單，不會立刻開始下載。<small class="shortcut-hint"><kbd>Ctrl / ⌘</kbd> + <kbd>Enter</kbd> 快速加入</small></span><button id="confirm-add" class="primary" disabled>${icon("plus")}確認加入</button></div></section>
-<section id="settings-panel" class="inline-panel" hidden><div class="panel-heading"><h2>偏好設定</h2><button data-action="close-settings" class="icon-button" aria-label="收起設定">${icon("close")}</button></div><label class="setting-row"><span>${icon("bell")}桌面通知<small>需要驗證、需要你處理，或整輪完成時通知。</small></span><input id="notifications" type="checkbox" role="switch"></label><div class="setting-row"><span>確認通知能找到你<small id="notification-permission">Windows 專注模式也可能隱藏通知。</small></span><button data-action="test-notification">發送測試通知</button></div><label class="setting-row"><span>語言<small>預設跟隨瀏覽器；未支援的語言使用英文。</small></span><select id="language"><option value="system">跟隨瀏覽器</option><option value="en">English</option><option value="zh-TW">繁體中文</option><option value="ja">日本語</option></select></label><label class="setting-row"><span>${icon("moon")}介面主題</span><select id="theme"><option value="system">跟隨系統</option><option value="light">淺色</option><option value="dark">深色</option></select></label><label class="setting-row"><span>減少動態效果<small>貓娘一直都是靜態圖片；此設定減少介面過場。</small></span><input id="reduced-motion" type="checkbox" role="switch"></label><section id="helper-settings" class="helper-settings" aria-labelledby="helper-title"><h3 id="helper-title"></h3><p id="helper-description"></p><p id="helper-status" role="status"></p><p class="extension-id-row"><span id="extension-id-label"></span><code id="extension-id" data-raw></code></p><p id="helper-setup-instruction"></p><button data-action="check-helper"></button></section><p class="settings-help">檔案儲存位置與是否詢問另存新檔，沿用 Chrome 設定。暫停、續傳及取消目前檔案，請到 Chrome 下載紀錄操作。</p><details class="shortcut-help"><summary>更順手的小技巧</summary><dl><dt><kbd>Ctrl / ⌘</kbd> + <kbd>Enter</kbd></dt><dd>貼好網址後，直接加入，不會自動開始下載。</dd><dt><kbd>Alt</kbd> + <kbd>↑ / ↓</kbd></dt><dd>在待下載那一列調整順序；方向按鈕也一樣好用。</dd><dt><kbd>Esc</kbd></dt><dd>收起目前面板或檔案詳情，不會暫停或取消下載。</dd></dl></details><section id="about-queuecat" class="about-queuecat" aria-labelledby="about-title"><h3 id="about-title">等下載，也可以很療癒。</h3><p>${e(gc("introduction"))}</p><label for="share-intro">介紹給朋友</label><textarea id="share-intro" rows="6" readonly spellcheck="false">${e(gc("introduction"))}</textarea><div class="share-actions">${btn("link", "複製介紹", "copy-intro", "secondary")}<span>只有產品簡介，不含你的下載資料。</span></div></section></section>
+<div id="settings-backdrop" class="settings-backdrop" hidden></div>
+<section id="settings-panel" class="inline-panel" hidden><div class="panel-heading"><h2>偏好設定</h2><button data-action="close-settings" class="icon-button" aria-label="收起設定">${icon("close")}</button></div><label class="setting-row"><span>${icon("bell")}桌面通知<small>需要驗證、需要你處理，或整輪完成時通知。</small></span><input id="notifications" type="checkbox" role="switch"></label><div class="setting-row"><span>測試通知功能<small id="notification-permission">Windows 專注模式也可能隱藏通知。</small></span><button data-action="test-notification">發送測試通知</button></div><label class="setting-row"><span>語言<small>預設跟隨瀏覽器；未支援的語言使用英文。</small></span><select id="language"><option value="system">跟隨瀏覽器</option><option value="en">English</option><option value="zh-TW">繁體中文</option><option value="ja">日本語</option></select></label><label class="setting-row"><span>${icon("moon")}介面主題</span><select id="theme"><option value="system">跟隨系統</option><option value="light">淺色</option><option value="dark">深色</option></select></label><label class="setting-row"><span>減少動態效果<small>關閉流光、漂浮光影與介面過場動畫（貓娘立繪維持靜態）。</small></span><input id="reduced-motion" type="checkbox" role="switch"></label><section id="helper-settings" class="helper-settings" aria-labelledby="helper-title"><h3 id="helper-title"></h3><p id="helper-description"></p><p id="helper-status" role="status"></p><p class="extension-id-row"><span id="extension-id-label"></span><code id="extension-id" data-raw></code></p><p id="helper-setup-instruction"></p><button data-action="check-helper"></button></section><p class="settings-help">檔案儲存位置與是否詢問另存新檔，沿用 Chrome 設定。暫停、續傳及取消目前檔案，請到 Chrome 下載紀錄操作。</p><details class="shortcut-help"><summary>快捷鍵說明</summary><dl><dt><kbd>Ctrl / ⌘</kbd> + <kbd>Enter</kbd></dt><dd>貼好網址後直接加入清單（不會自動開始下載）。</dd><dt><kbd>Alt</kbd> + <kbd>↑ / ↓</kbd></dt><dd>在待下載列快速調整前後順序。</dd><dt><kbd>Esc</kbd></dt><dd>關閉目前開啟的面板、設定或詳情（不影響下載）。</dd></dl></details><section id="about-queuecat" class="about-queuecat" aria-labelledby="about-title"><h3 id="about-title">關於 QueueCat</h3><p>${e(gc("introduction"))}</p><label for="share-intro">介紹給朋友</label><textarea id="share-intro" rows="6" readonly spellcheck="false">${e(gc("introduction"))}</textarea><div class="share-actions">${btn("link", "複製介紹", "copy-intro", "secondary")}<span>只有產品簡介，不含你的下載資料。</span></div></section></section>
 <section class="queue-section"><div class="section-heading"><h2 id="list-title">下載佇列 <span id="list-count"></span></h2><div class="list-actions">${btn("trash", "清除完成紀錄", "clear-complete", "quiet")}${btn("plus", "新增網址", "add", "secondary")}</div></div><div class="mobile-tabs" role="group" aria-label="佇列分類"><button data-filter="queue">佇列</button><button data-filter="attention">待處理</button><button data-filter="complete">已完成</button></div><div class="queue-layout"><div id="queue-list"></div><aside id="details" class="details" aria-label="檔案詳情"></aside></div></section>
-<footer class="page-footer"><span>貓貓管排隊，Chrome 管下載。</span>${btn("link", "介紹給朋友", "share", "quiet")}<span>QueueCat 0.1.0</span></footer><div class="popup-footer" id="popup-footer"><div id="popup-summary" class="popup-summary"></div>${btn("plus", "新增網址", "add")}${btn("arrow", "完整管理頁", "manager")}</div></main></div><div id="toast" class="toast" role="status" aria-live="polite" hidden></div>`;
+<footer class="page-footer"><span>排隊交給貓貓 · 下載由 Chrome 處理</span>${btn("link", "介紹給朋友", "share", "quiet")}<span>QueueCat 0.1.0</span></footer><div class="popup-footer" id="popup-footer"><div id="popup-summary" class="popup-summary"></div>${btn("plus", "新增網址", "add")}${btn("arrow", "完整管理頁", "manager")}</div></main></div><div id="toast" class="toast" role="status" aria-live="polite" hidden></div>`;
 if (popup) {
   const footer = document.querySelector(".popup-footer")!;
   const body = document.createElement("div");
@@ -459,7 +460,7 @@ function currentItemHtml(item: QueueItem, external = false) {
   const helpAction = item.status === "verification" || item.status === "blocked"
     ? `<button data-action="focus" data-item="${e(item.id)}" class="text-button">${icon("arrow")}${e(t(item.ehArchive ? "前往官方 ZIP 頁面" : item.status === "verification" ? "前往驗證" : "前往工作分頁"))}</button>`
     : "";
-  return `<article class="current-lane" data-lane="${e(lane)}" data-status="${e(item.status)}"><div class="current-heading"><span class="current-label">${e(laneLabel(lane))} · ${item.gallery ? e(gc("album")) : ehArchive ? e(t("E-Hentai 官方 ZIP")) : "檔案"}</span><span class="status-tag ${item.status}">${e(statusText(item))}</span></div>${external ? `<p class="external-note">${e(getLocale(messageLanguage()).externalKatfileWait)}</p>` : ""}<div class="current-file">${icon("folder")}<strong data-raw title="${e(displayTitle)}">${e(displayTitle)}</strong></div>${external && !item.downloadId ? "" : meter(item)}${group ? `<div class="extraction-status ${group.status}">${e(extractionStatus(group))}${group.status === "failed" ? ` · ${e(extractionError(group.errorCode))}` : ""}</div>` : ""}${canReconcile(item) ? `<button data-item="${e(item.id)}" data-action="reconcile" class="text-button">${e(t(ehArchive ? "核對已開始的 ZIP 下載" : "核對已開始的下載"))}</button>` : ""}${external && !item.downloadId ? "" : `<div class="transfer-meta"><span>${item.gallery && item.status === "downloading" ? `${e(galleryPageProgress(item))} · ${transfer}` : transfer}</span><span>${item.status === "downloading" && item.speed !== undefined ? bytes(item.speed) + "/s" : ""}</span></div>`}${item.status === "downloading" ? `<p class="download-remaining">${e(downloadRemaining(item))}</p>` : ""}${item.status === "downloading" && (!external || item.downloadId !== undefined) ? `<button data-item="${e(item.id)}" data-action="downloads" class="text-button">到 Chrome 管理這筆下載</button>` : item.gallery && item.status === "blocked" && (item.downloadId !== undefined || item.action?.kind === "download") ? `<button data-item="${e(item.id)}" data-action="downloads" class="text-button">${e(t("核對下載狀態"))}</button>` : ""}${helpAction}${next ? `<div class="next-file">${e(getLocale(messageLanguage()).nextFilePrefix)} <span data-raw>${e(next.title || next.sourceUrl)}</span></div>` : ""}</article>`;
+  return `<article class="current-lane" data-lane="${e(lane)}" data-status="${e(item.status)}"><div class="current-heading"><span class="current-label"><span data-raw>${e(laneLabel(lane))}</span> · <span>${item.gallery ? e(gc("album")) : ehArchive ? e(t("E-Hentai 官方 ZIP")) : e(t("檔案"))}</span></span><span class="status-tag ${item.status}">${e(statusText(item))}</span></div>${external ? `<p class="external-note">${e(getLocale(messageLanguage()).externalKatfileWait)}</p>` : ""}<div class="current-file">${icon("folder")}<strong data-raw title="${e(displayTitle)}">${e(displayTitle)}</strong></div>${external && !item.downloadId ? "" : meter(item)}${group ? `<div class="extraction-status ${group.status}">${e(extractionStatus(group))}${group.status === "failed" ? ` · ${e(extractionError(group.errorCode))}` : ""}</div>` : ""}${canReconcile(item) ? `<button data-item="${e(item.id)}" data-action="reconcile" class="text-button">${e(t(ehArchive ? "核對已開始的 ZIP 下載" : "核對已開始的下載"))}</button>` : ""}${external && !item.downloadId ? "" : `<div class="transfer-meta"><span>${item.gallery && item.status === "downloading" ? `${e(galleryPageProgress(item))} · ${transfer}` : transfer}</span><span>${item.status === "downloading" && item.speed !== undefined ? bytes(item.speed) + "/s" : ""}</span></div>`}${item.status === "downloading" ? `<p class="download-remaining">${e(downloadRemaining(item))}</p>` : ""}${item.status === "downloading" && (!external || item.downloadId !== undefined) ? `<button data-item="${e(item.id)}" data-action="downloads" class="text-button">到 Chrome 管理這筆下載</button>` : item.gallery && item.status === "blocked" && (item.downloadId !== undefined || item.action?.kind === "download") ? `<button data-item="${e(item.id)}" data-action="downloads" class="text-button">${e(t("核對下載狀態"))}</button>` : ""}${helpAction}${next ? `<div class="next-file">${e(getLocale(messageLanguage()).nextFilePrefix)} <span data-raw>${e(next.title || next.sourceUrl)}</span></div>` : ""}</article>`;
 }
 function currentHtml(items: QueueItem[], external?: QueueItem) {
   const displayed = external ? [external, ...items] : items;
@@ -533,7 +534,7 @@ function rowHtml(
 }
 function detailsHtml(item?: QueueItem) {
   if (!item)
-    return `<div class="detail-empty">${icon("link")}<h3>每個檔案，都有自己的步調</h3><p>選取清單中的檔案，查看來源與處理紀錄。</p></div>`;
+    return `<div class="detail-empty">${icon("link")}<h3>點一下清單查看詳情</h3><p>這裡會顯示來源網址、解壓資訊與處理紀錄。</p></div>`;
   const times = new Intl.DateTimeFormat(messageLanguage(), {
     hour: "2-digit",
     minute: "2-digit",
@@ -760,41 +761,43 @@ function render() {
     badge.textContent = String(n);
     badge.dataset.count = String(n);
   });
-  const items =
-    filter === "attention"
-      ? attention
-      : filter === "complete"
-        ? completed
-        : queue;
-  html(
-    document.querySelector("#list-title")!,
-    `${filter === "queue" ? "下載佇列" : filter === "attention" ? "待處理" : "已完成"} <span>${items.length}</span>`,
-  );
-  const moveBounds = new Map<QueueLane, { first: string; last: string }>();
-  for (const item of queue) {
-    if (item.status !== "queued") continue;
-    const lane = queueLane(item);
-    const bounds = moveBounds.get(lane);
-    if (bounds) bounds.last = item.id;
-    else moveBounds.set(lane, { first: item.id, last: item.id });
+  if (!popup) {
+    const items =
+      filter === "attention"
+        ? attention
+        : filter === "complete"
+          ? completed
+          : queue;
+    html(
+      document.querySelector("#list-title")!,
+      `${filter === "queue" ? "下載佇列" : filter === "attention" ? "待處理" : "已完成"} <span>${items.length}</span>`,
+    );
+    const moveBounds = new Map<QueueLane, { first: string; last: string }>();
+    for (const item of queue) {
+      if (item.status !== "queued") continue;
+      const lane = queueLane(item);
+      const bounds = moveBounds.get(lane);
+      if (bounds) bounds.last = item.id;
+      else moveBounds.set(lane, { first: item.id, last: item.id });
+    }
+    const rows = items.length
+      ? `<div class="list-caption"><span>檔案名稱</span><span>狀態與操作</span></div>${items.map((item, index) => {
+          const movable = item.status === "queued" ? moveBounds.get(queueLane(item)) : undefined;
+          return rowHtml(item, index, activeIds.has(item.id), movable?.first, movable?.last) + (narrow.matches && selected === item.id ? `<section class="inline-details details">${detailsHtml(item)}</section>` : "");
+        }).join("")}`
+      : `<div class="empty-state">${icon(filter === "complete" ? "check" : filter === "attention" ? "alert" : "list")}<h3>${filter === "queue" ? "佇列還是空的" : filter === "attention" ? "目前沒有異常項目" : "還沒有完成的紀錄"}</h3><p>${filter === "queue" ? e(gc("addHint")) : filter === "attention" ? "下載失敗或中斷的項目會集中顯示在這裡。" : "檔案由 Chrome 存到磁碟，這裡只留紀錄。"}</p>${filter === "queue" ? btn("plus", "加入第一批網址", "add", "secondary") : ""}</div>`;
+    if (rows !== lastRows) {
+      html(document.querySelector("#queue-list")!, rows);
+      lastRows = rows;
+    }
+    html(
+      document.querySelector("#details")!,
+      narrow.matches
+        ? ""
+        : detailsHtml(state.items.find((i) => i.id === selected)),
+    );
+    document.querySelector<HTMLElement>("#details")!.hidden = narrow.matches;
   }
-  const rows = items.length
-    ? `<div class="list-caption"><span>檔案名稱</span><span>狀態與操作</span></div>${items.map((item, index) => {
-        const movable = item.status === "queued" ? moveBounds.get(queueLane(item)) : undefined;
-        return rowHtml(item, index, activeIds.has(item.id), movable?.first, movable?.last) + (narrow.matches && selected === item.id ? `<section class="inline-details details">${detailsHtml(item)}</section>` : "");
-      }).join("")}`
-    : `<div class="empty-state">${icon(filter === "complete" ? "check" : filter === "attention" ? "alert" : "list")}<h3>${filter === "queue" ? "還沒有要排隊的檔案" : filter === "attention" ? "目前沒有需要你處理的項目" : "這裡會收好完成的下載"}</h3><p>${filter === "queue" ? e(gc("addHint")) : filter === "attention" ? "失效或中斷的項目會保留在這裡。" : "檔案由 Chrome 儲存，貓貓只保留處理紀錄。"}</p>${filter === "queue" ? btn("plus", "加入第一批網址", "add", "secondary") : ""}</div>`;
-  if (rows !== lastRows) {
-    html(document.querySelector("#queue-list")!, rows);
-    lastRows = rows;
-  }
-  html(
-    document.querySelector("#details")!,
-    narrow.matches
-      ? ""
-      : detailsHtml(state.items.find((i) => i.id === selected)),
-  );
-  document.querySelector<HTMLElement>("#details")!.hidden = narrow.matches;
   document
     .querySelectorAll<HTMLButtonElement>("[data-filter]")
     .forEach((el) => {
@@ -810,6 +813,11 @@ function render() {
   renderSourceTabs();
   document.querySelector<HTMLElement>("#settings-panel")!.hidden =
     !settingsOpen;
+  document.querySelector<HTMLElement>("#settings-backdrop")!.hidden =
+    !settingsOpen || popup;
+  document
+    .querySelectorAll<HTMLButtonElement>('[data-action="settings"]')
+    .forEach((button) => button.setAttribute("aria-expanded", String(settingsOpen)));
   document.querySelector<HTMLElement>(".queue-section")!.hidden =
     ehImporting || !state.items.length;
   document.querySelector<HTMLElement>(".companion")!.hidden = ehImporting;
@@ -829,6 +837,8 @@ function render() {
   theme.value = state.settings.theme;
   document.querySelector<HTMLSelectElement>("#language")!.value =
     state.settings.language;
+  document.querySelector<HTMLElement>("#about-queuecat > p")!.textContent =
+    localizedIntroduction();
   document.querySelector<HTMLTextAreaElement>("#share-intro")!.value =
     localizedIntroduction();
   document.querySelector<HTMLElement>("#extract-label")!.textContent =
@@ -1176,12 +1186,35 @@ function hasGalleryPreview(): boolean {
     (r) => r.status === "valid" && !!parseGallerySource(r.normalized || r.url),
   );
 }
+function clearPanelHash(expected?: string) {
+  if (!location.hash) return;
+  if (!expected || location.hash === expected) {
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+}
+function closeSettings(restoreFocus = false) {
+  settingsOpen = false;
+  clearPanelHash("#settings");
+  render();
+  if (restoreFocus) {
+    const controls = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '[data-action="settings"]',
+      ),
+    ];
+    (
+      controls.find((button) => button.getClientRects().length > 0) ||
+      controls[0]
+    )?.focus();
+  }
+}
 function openPanel(panel: "add" | "settings" | "reconcile") {
   if (panel !== "reconcile" && reconcileOpen) {
     reconcilePanelSession++;
     invalidateManualLookup();
   }
   if (panel !== "add") clearSourceTabs();
+  if (panel !== "settings") clearPanelHash("#settings");
   if (panel === "add") {
     const readerMode = document.querySelector<HTMLInputElement>(
       'input[name="ehentai-add-mode-choice"][value="reader"]',
@@ -1247,11 +1280,23 @@ async function moveItem(id: string, direction: -1 | 1) {
   control?.scrollIntoView?.({ block: "nearest" });
   toast(`已移到第 ${position + 1} 位，共 ${next.length} 個待下載。`, "success");
 }
+document
+  .querySelector("#settings-backdrop")!
+  .addEventListener("click", () => closeSettings(true));
 app.addEventListener("click", (event) => {
   const target = (event.target as Element).closest<HTMLButtonElement>("button");
   if (!target) return;
   if (target.dataset.filter) {
     filter = target.dataset.filter;
+    if (settingsOpen) {
+      settingsOpen = false;
+      clearPanelHash("#settings");
+    }
+    if (reconcileOpen) {
+      reconcileOpen = false;
+      reconcilePanelSession++;
+      invalidateManualLookup();
+    }
     render();
     return;
   }
@@ -1301,8 +1346,7 @@ app.addEventListener("click", (event) => {
     if (popup) void execute({ kind: "open-manager", section: "settings" });
     else {
       if (settingsOpen) {
-        settingsOpen = false;
-        render();
+        closeSettings(false);
       } else openPanel("settings");
       if (settingsOpen && !preview)
         void chrome.notifications
@@ -1318,17 +1362,7 @@ app.addEventListener("click", (event) => {
           );
     }
   } else if (action === "close-settings") {
-    settingsOpen = false;
-    render();
-    const controls = [
-      ...document.querySelectorAll<HTMLButtonElement>(
-        '[data-action="settings"]',
-      ),
-    ];
-    (
-      controls.find((button) => button.getClientRects().length > 0) ||
-      controls[0]
-    )?.focus();
+    closeSettings(true);
   } else if (action === "close-detail") {
     const previous = selected;
     selected = undefined;

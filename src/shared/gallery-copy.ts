@@ -9,10 +9,10 @@ export const galleryCopyEntries = {
     ja: "ギャラリー",
   },
   introduction: {
-    en: "Leave the waiting to the cat.\nBatch paste Katfile links; QueueCat manages the queue and hands downloads to Chrome.\nCurrently a local Chrome test build requiring manual loading; full site workflows are still being verified.",
+    en: "Let the cat wait in line for you!\nPaste links in batch—QueueCat manages the queue and hands files to Chrome to save locally.\nCurrently a local Chrome test build requiring manual loading; full site workflows are still being verified.",
     "zh-TW":
-      "把等待，交給貓貓。\n批次貼上 Katfile 網址，貓貓依序排隊、等網站放行，檔案交由 Chrome 儲存在本機。\n目前為 Chrome 本機測試版，需手動載入；完整實站流程仍在驗證中。",
-    ja: "待ち時間は、猫猫におまかせ。\nKatfile のURLを一括貼り付け。猫猫が順番待ちをし、Chrome がローカルに保存します。\n現在は手動読み込みが必要な Chrome ローカルテスト版であり、実サイトでの完全な動作フローを検証中です。",
+      "讓貓貓幫你排隊吧！\n批次貼上網址後依序排隊、等網站冷卻，檔案直接交由 Chrome 存到本機。\n目前為 Chrome 本機測試版，需手動載入；完整實站流程持續驗證中。",
+    ja: "順番待ちは猫ちゃんにおまかせ！\nURLを一括で貼り付けるだけで順番待ちをし、Chrome がローカルに保存します。\n現在は手動読み込みが必要な Chrome ローカルテスト版であり、実サイトでの動作を継続検証中です。",
   },
   linkLabel: {
     en: "Download URL",

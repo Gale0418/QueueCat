@@ -91,6 +91,23 @@ function publishState(state: AppState): void {
   storageListener?.({ [STORAGE_KEY]: { newValue: state } }, "local");
 }
 
+it("popup updates visible counts and active records without rendering the manager's hidden rows", async () => {
+  const state = stateWithTwoReconcileTargets();
+  state.items.push(...Array.from({ length: 101 }, (_, i) => ({
+    ...state.items[0], id: `queued-${i}`, status: "queued" as const,
+  })));
+  await mount(state, "#", true);
+  expect(document.querySelectorAll(".current-lane")).toHaveLength(2);
+  expect(document.querySelector("#popup-summary")?.textContent).toContain("102");
+  expect(document.querySelector("#queue-list")?.childElementCount).toBe(0);
+
+  const next = structuredClone(state);
+  next.items.at(-1)!.status = "complete";
+  publishState(next);
+  expect(document.querySelector("#popup-summary")?.textContent).toContain("101");
+  expect(document.querySelector("#queue-list")?.childElementCount).toBe(0);
+});
+
 it("popup passes the selected non-first lane item when opening reconciliation", async () => {
   const state = stateWithTwoReconcileTargets();
   const client = await mount(state, "#", true);

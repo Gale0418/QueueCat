@@ -2,8 +2,8 @@
 # Progress
 
 - Project: QueueCat
-- Objective: 分站排隊與 8 GiB ZIP64 原始碼交付
-- Current status: 0/38 tasks
+- Objective: 大量匯入效能、屬性測試與原始碼交付
+- Current status: 0/39 tasks
 - Milestone: Next slice
 - Progress bar: [----------] 0%
 - Active tasks:

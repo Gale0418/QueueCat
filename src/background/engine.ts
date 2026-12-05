@@ -1795,19 +1795,31 @@ export class QueueEngine {
           throw new Error("invalid_archive");
         if (c.extraction && c.urls.some((raw) => parseGallerySource(raw)))
           throw new Error("gallery_extraction_not_supported");
+        const sources = c.urls.map((raw) => {
+          const url = normalizeSource(raw);
+          return { url, key: sourceKey(url ?? "") };
+        });
+        const missing = new Set(sources.filter(({ url }) => url).map(({ key }) => key));
+        const existingByKey = new Map<string, QueueItem>();
+        const officialMode = c.ehentaiMode !== "reader";
+        for (const item of s.items) {
+          if (!missing.size) break;
+          const key = sourceKey(item.sourceUrl);
+          if (!missing.has(key)) continue;
+          if (key.startsWith("ehentai:") && Boolean(item.ehArchive) !== officialMode)
+            continue;
+          missing.delete(key);
+          existingByKey.set(key, item);
+        }
+
         const additions: QueueItem[] = [];
         let requeuedReader = false;
-        for (const raw of c.urls) {
-          const url = normalizeSource(raw);
+        for (const { url, key } of sources) {
           if (!url) continue;
           const gallery = parseGallerySource(url);
           const ehentai = gallery?.site === "ehentai";
-          const officialArchive = ehentai && c.ehentaiMode !== "reader";
-          const key = sourceKey(url);
-          const matches = (item: QueueItem) =>
-            sourceKey(item.sourceUrl) === key &&
-            (!ehentai || !!item.ehArchive === officialArchive);
-          const existing = s.items.find(matches);
+          const officialArchive = ehentai && officialMode;
+          const existing = existingByKey.get(key);
           if (existing) {
             if (
               ehentai &&
@@ -1822,7 +1834,7 @@ export class QueueEngine {
             }
             continue;
           }
-          if (additions.some(matches)) continue;
+          if (!missing.delete(key)) continue;
           const at = this.p.now();
           const suppliedTitle = ehentai ? c.titles?.[url] : undefined;
           const title = typeof suppliedTitle === "string"
@@ -1855,11 +1867,9 @@ export class QueueEngine {
           });
         }
         if (c.extraction) {
+          const keys = new Set(sources.map(({ key }) => key));
           const selected = [...s.items, ...additions].filter((i) =>
-            c.urls.some(
-              (u) =>
-                sourceKey(normalizeSource(u) || "") === sourceKey(i.sourceUrl),
-            ),
+            keys.has(sourceKey(i.sourceUrl)),
           );
           const groups = selected.some(
             (item) =>

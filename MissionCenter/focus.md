@@ -1,6 +1,6 @@
 <!-- Generated materialized view. Do not edit directly; rebuild from canonical MissionCenter files. -->
 <!-- Deprecated compatibility view: focus.md is generated from tasks.md only and must never be edited or treated as a second lifecycle source. -->
-<!-- mission-center-derived schema=1.0 fingerprint-format=sha256-v2-lf source-fingerprint=d12ab5b0c754ff2fa8281eeaaeaae677274997222f7066a751ee026329a0a22e -->
+<!-- mission-center-derived schema=1.0 fingerprint-format=sha256-v2-lf source-fingerprint=69e30cfc0515530a42fef4740c3b1557eb5270228833e4a08f5800a366300937 -->
 # P0 Focus
 
 - Source of truth: `tasks.md`

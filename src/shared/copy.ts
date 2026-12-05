@@ -48,12 +48,17 @@ const entries: CopyEntry[] = keys.map((key) => {
   };
 });
 const aliases: Record<string, keyof LocaleMessages> = {
+  "把等待，交給貓貓。": "tagline",
   這是最後一筆囉: "lastFileNotice",
   語言: "languageLabel",
   "預設跟隨瀏覽器；未支援的語言使用英文。": "languageHint",
   跟隨瀏覽器: "optLangSystem",
   繁體中文: "optLangZhTW",
   "有個地方，需要你看一下": "summaryBlockedTitle",
+  更順手的小技巧: "shortcutSummary",
+  "每個檔案，都有自己的步調": "detailsEmptyTitle",
+  "貓貓正在看網站的回應。": "briefFallbackWatching",
+  需要你看一下: "statusBlocked",
 };
 for (const [source, key] of Object.entries(aliases)) {
   const entry = entries.find((entry) => entry.id === key)!;

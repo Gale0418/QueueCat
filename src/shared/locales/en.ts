@@ -1,23 +1,23 @@
 import type { LocaleMessages } from "./types";
 
 export const en: LocaleMessages = {
-  tagline: "Leave the waiting to the cat.",
-  brandNote: "The cat minds the wait, your time stays yours.",
+  tagline: "Let the cat wait in line for you!",
+  brandNote: "Paste links and carry on.",
   introduction: [
-    "QueueCat | Leave the waiting to the cat.",
-    "Paste Katfile links in batch. The cat queues them up, waits out site cooldowns, and hands files over to Chrome.",
-    "Whenever verification or human confirmation is needed, you take over—no need to stare at countdowns.",
-    "QueueCat keeps your queue and logs strictly on this machine, with a cozy room cat companion to keep you company.",
-    "Currently a Katfile-only Chrome local preview that must be unpacked manually; full real-world site flows are still being verified.",
+    "QueueCat | Let the cat wait in line for you!",
+    "Paste multiple links to queue them in order, wait out site cooldowns, and hand files directly to Chrome.",
+    "Get pinged only when captcha or confirmation is needed—no more babysitting countdowns.",
+    "Your queue and logs stay strictly on this computer, with a cozy room cat keeping watch.",
+    "Currently a local Chrome test build requiring manual loading; full site flows are still being verified.",
   ].join("\n"),
   shareTip:
     "Only the product intro is copied; never includes your download data.",
-  footerQuote: "The cat minds the queue; Chrome handles the download.",
+  footerQuote: "Queued by QueueCat · Saved by Chrome",
 
   // Titles & Topbar
   popupTitle: "QueueCat",
   managerTitle: "QueueCat · Download Queue",
-  breadcrumbPrefix: "My Downloads",
+  breadcrumbPrefix: "Workspace",
   hostChip: "Katfile Free Download",
 
   // Nav & Tabs
@@ -32,14 +32,15 @@ export const en: LocaleMessages = {
   chromeDownloads: "Chrome Downloads",
   settings: "Preferences",
   settingsShort: "Settings",
-  localOnlyNote: "Links and logs stay strictly on this computer",
+  localOnlyNote: "Stored locally only",
 
   // Companion & Hero
   runStatusWorking: "Cat on duty ฅ(•ω•ฅ)",
   runStatusResting: "Cat resting ฅ(－ω－)ฅ",
   mascotAlt: (title) => `Cat companion: ${title}`,
-  heroEmptySubtitle: "Paste Katfile links: the cat queues, Chrome downloads.",
-  defaultHeroSubtitle: "Paste Katfile links; take your time with the rest.",
+  heroEmptySubtitle:
+    "Paste links—QueueCat handles the queue, Chrome saves the files.",
+  defaultHeroSubtitle: "Paste links to build your queue.",
   actionAddUrls: "Add Download Links",
   actionAddShort: "Add Links",
   actionCheckDownloadStatus: "Check Download Status",
@@ -51,12 +52,12 @@ export const en: LocaleMessages = {
 
   // First Promise
   promiseAria: "What QueueCat does for you",
-  promise1Title: "Paste All Links",
-  promise1Desc: "Handles multiple links one by one",
-  promise2Title: "Focus on Your Work",
-  promise2Desc: "Let the cat handle countdowns",
-  promise3Title: "Return When Needed",
-  promise3Desc: "Step in for captcha or unexpected issues",
+  promise1Title: "Batch Paste",
+  promise1Desc: "Drop multiple links at once",
+  promise2Title: "Auto Cooldown",
+  promise2Desc: "No babysitting site timers",
+  promise3Title: "Smart Alerts",
+  promise3Desc: "Pinged only for captcha or issues",
 
   // Current Section
   currentSectionAria: "Current Download",
@@ -110,7 +111,7 @@ export const en: LocaleMessages = {
   notificationsLabel: "Desktop Notifications",
   notificationsHint:
     "Notify when verification or action is needed, or when the batch finishes.",
-  testNotificationLabel: "Ensure notifications reach you",
+  testNotificationLabel: "Test Notifications",
   testNotificationBtn: "Send Test Notification",
   notificationDenied:
     "Notifications are disabled. Please enable them in Chrome / Windows settings.",
@@ -123,19 +124,18 @@ export const en: LocaleMessages = {
   themeDark: "Dark",
   reducedMotionLabel: "Reduce Motion",
   reducedMotionHint:
-    "The cat companion is always a static illustration; this setting reduces UI transitions.",
+    "Disables progress shimmer, ambient motion, and UI transitions (mascot stays static).",
   settingsHelp:
     "Download locations and prompt behavior follow Chrome settings. To pause, resume, or cancel active files, please use the Chrome Downloads page.",
-  shortcutSummary: "Helpful Shortcuts",
+  shortcutSummary: "Keyboard Shortcuts",
   shortcutCtrlEnter:
-    "Add URLs directly after pasting. Does not start downloads automatically.",
-  shortcutAltArrows:
-    "Reorder pending items in the queue; the arrow buttons work too.",
+    "Add pasted links directly to the queue without auto-starting.",
+  shortcutAltArrows: "Reorder pending items in the queue.",
   shortcutEscape:
-    "Close active panels or item details without pausing or canceling downloads.",
-  aboutTitle: "Waiting for downloads can be cozy too.",
+    "Close the open panel, settings, or details without interrupting downloads.",
+  aboutTitle: "About QueueCat",
   aboutDesc:
-    "QueueCat leaves the queueing to the cat and gives time back to you. Tailored for Katfile, stored by Chrome, kept strictly local.",
+    "Batch queueing and gallery archiving in one place. Chrome saves every file locally with zero cloud sync.",
   shareIntroLabel: "Share with Friends",
   copyIntroBtn: "Copy Intro",
   copyIntroNote:
@@ -153,21 +153,19 @@ export const en: LocaleMessages = {
   actionShowFileAria: "Show in folder",
   actionRemoveAria: "Remove item",
   actionStopRemove: "Stop and remove",
-  emptyQueueTitle: "No files queued yet ฅ(－ω－)ฅ",
-  emptyQueueDesc: "Paste a few Katfile links to put the cat on duty.",
+  emptyQueueTitle: "Queue is empty",
+  emptyQueueDesc: "Paste supported links to start queueing.",
   emptyQueueBtn: "Add first batch of links",
-  emptyAttentionTitle: "Nothing needs your attention right now ฅ(•ω•ฅ)",
-  emptyAttentionDesc:
-    "Interrupted or failed items will stay here for your review.",
-  emptyCompleteTitle: "Finished downloads will be kept here ฅ(＾・ω・＾ฅ)",
-  emptyCompleteDesc:
-    "Files are saved by Chrome; the cat only maintains the event log.",
+  emptyAttentionTitle: "All clear here",
+  emptyAttentionDesc: "Failed or interrupted items show up here.",
+  emptyCompleteTitle: "No completed items yet",
+  emptyCompleteDesc: "Files are saved by Chrome; only history stays here.",
 
   // Details
   detailsSectionAria: "File Details",
-  detailsEmptyTitle: "Every file moves at its own pace",
+  detailsEmptyTitle: "Select an item to inspect",
   detailsEmptyDesc:
-    "Select a file from the list to view its source and history.",
+    "Source link, extraction info, and activity logs appear here.",
   detailsTitle: "File Details",
   closeDetailAria: "Close details",
   detailsWaitingFileName: "Waiting for website to provide file name",
@@ -199,9 +197,9 @@ export const en: LocaleMessages = {
   toastMovedItem: (pos, total) =>
     `Moved to position ${pos} of ${total} pending downloads.`,
   toastAddedRunning: (n) =>
-    `The cat got them! Added ${n} download${n === 1 ? "" : "s"} to the queue. ฅ(•ω•ฅ)`,
+    `Added ${n} download${n === 1 ? "" : "s"} to the queue.`,
   toastAddedPaused: (n) =>
-    `The cat got them! Ready with ${n} download${n === 1 ? "" : "s"}. Press "Start Queue" whenever ready. ฅ(•ω•ฅ)`,
+    `Queued ${n} download${n === 1 ? "" : "s"}. Click "Start Queue" when ready.`,
   toastAdoptLinked:
     "Linked with Chrome download; the cat will continue tracking.",
   toastAdoptBlocked: "Linked download, but Chrome still requires your review.",
@@ -214,7 +212,7 @@ export const en: LocaleMessages = {
     `Queue ${queue} · Complete ${complete} · Attention ${attention}`,
   btnOpenManager: "Full Manager Page",
   btnShare: "Share with Friends",
-  footerCatQuote: "The cat minds the queue; Chrome handles the download.",
+  footerCatQuote: "Queued by QueueCat · Saved by Chrome",
 
   // Status Labels
   statusQueued: "Queued",
@@ -230,39 +228,36 @@ export const en: LocaleMessages = {
   // Companion Summary
   summaryBlockedTitle: "Download status needs review",
   summaryExternalDownloadingTitle: "Waiting for active download to finish",
-  summaryBlockedSubtitle:
-    "Review current status before letting the cat continue.",
-  summaryVerificationTitle: "Your turn to complete verification",
+  summaryBlockedSubtitle: "Check this item's status before resuming.",
+  summaryVerificationTitle: "Verification needed",
   summaryVerificationSubtitleRunning:
-    "Complete the challenge in original Katfile tab; the cat will resume queuing.",
+    "Finish the check in the source tab and the queue will resume.",
   summaryVerificationSubtitlePaused:
     "Queue paused; click 'Resume Queue' after finishing verification.",
-  summaryCycleCompleteTitle: "This download round is complete",
+  summaryCycleCompleteTitle: "All downloads finished!",
   summaryCycleCompleteSubtitleAttention:
-    "A few items were left in Needs Attention for you to review later.",
+    "A few items are waiting in Needs Attention.",
   summaryCycleCompleteSubtitleRest:
-    "Download logs are neatly archived. Time for a little break!",
+    "Everything finished cleanly. Logs are in Completed.",
   summaryPausedDownloadingTitle: "Queue paused, downloads continue",
   summaryPausedDownloadingSubtitle:
     "Queueing is paused; downloads in Chrome will keep running.",
-  summaryReadyToGoTitle: "Ready to go whenever you are",
+  summaryReadyToGoTitle: "Queue ready",
   summaryReadyToGoSubtitleWithQueued: (count) =>
-    `Queued ${count} download${count === 1 ? "" : "s"}. Click 'Start Queue' to begin.`,
-  summaryReadyToGoSubtitleNoQueued:
-    "Paste Katfile links; take your time with the rest.",
-  summaryWaitingCooldownTitle: "Waiting for site cooldown",
+    `${count} item${count === 1 ? "" : "s"} ready. Click "Start Queue" to run.`,
+  summaryReadyToGoSubtitleNoQueued: "Paste links to build your queue.",
+  summaryWaitingCooldownTitle: "Waiting out site cooldown",
   summaryWaitingCooldownSubtitle:
     "The site is still cooling down; the cat is waiting for you.",
-  summaryDownloadingTitle: "Downloading, the cat is keeping watch",
+  summaryDownloadingTitle: "Downloading now",
   summaryDownloadingSubtitlePaused:
     "File is paused in Chrome; tracking will resume once unpaused.",
   summaryDownloadingSubtitleNormal:
-    "Once this file finishes, the next will take its turn.",
+    "The next item starts automatically after this one.",
   summaryPreparingTitle: "Preparing download",
-  summaryQueuedWaitingSiteTitle:
-    "Waiting for site permission before continuing",
+  summaryQueuedWaitingSiteTitle: "Waiting on site response",
   summaryQueuedWaitingSiteSubtitle:
-    "Queue is saved; the cat is waiting patiently.",
+    "Queue saved; continuing once the site allows.",
 
   // Brief Reason
   briefWaiting: "Will recheck the site once countdown ends.",
@@ -270,7 +265,7 @@ export const en: LocaleMessages = {
   briefPreparing: "Checking site status...",
   briefTabTrackingLost: "Tab tracking interrupted.",
   briefBlockedDefault: "Current status needs confirmation.",
-  briefFallbackWatching: "The cat is watching for site responses.",
+  briefFallbackWatching: "Checking site response.",
 
   // Notifications
   notifyCycleCompleteTitle: "QueueCat Queue Completed",

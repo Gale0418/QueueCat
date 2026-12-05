@@ -118,6 +118,7 @@ const EXACT_TRANSLATIONS: Record<string, Record<"en" | "ja", string>> = {
     ja: "QueueCat の記録のみ削除します。Chrome のダウンロードは続行します。",
   },
   待核對下載: { en: "Match download", ja: "ダウンロードの照合待ち" },
+  檔案: { en: "File", ja: "ファイル" },
   "確認是同一筆下載，接續追蹤": {
     en: "Confirm this is the same download and track it",
     ja: "同じダウンロードと確認して追跡",
@@ -281,8 +282,12 @@ const EXACT_TRANSLATIONS: Record<string, Record<"en" | "ja", string>> = {
     ja: "現在の状態を確認する必要があります。",
   },
   "貓貓正在看網站的回應。": {
-    en: "The cat is watching for site responses.",
-    ja: "猫ちゃんがサイトの応答を見守っています。",
+    en: "Checking site response.",
+    ja: "サイトの応答を確認中。",
+  },
+  "正在讀取網站回應。": {
+    en: "Checking site response.",
+    ja: "サイトの応答を確認中。",
   },
   "倒數結束後，會重新確認網站。": {
     en: "Will recheck the site once countdown ends.",

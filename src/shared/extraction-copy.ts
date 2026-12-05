@@ -147,11 +147,6 @@ export const extractionCopyEntries = {
     "zh-TW": "尚未檢查小幫手",
     ja: "ヘルパー未確認",
   },
-  helperCheckFailed: {
-    en: "Helper not ready ₍ᐢ.ˬ.ᐢ₎",
-    "zh-TW": "小幫手尚未就緒 ₍ᐢ.ˬ.ᐢ₎",
-    ja: "ヘルパーの準備ができていません ₍ᐢ.ˬ.ᐢ₎",
-  },
   extensionId: { en: "Extension ID", "zh-TW": "外掛 ID", ja: "拡張機能 ID" },
 } as const satisfies Record<string, Record<SupportedLanguage, string>>;
 

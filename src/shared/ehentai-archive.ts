@@ -75,16 +75,28 @@ function isOfficialArchiverEndpoint(raw: string | undefined): boolean {
   return !!url && isEhentaiHost(url) && url.pathname === "/archiver.php";
 }
 
-function hasZipFeature(record: EhentaiArchiveRecord): boolean {
-  const filename = record.filename?.trim();
+function readArchiveEvidence(record: EhentaiArchiveRecord) {
   const url = parseHttpsUrl(record.url);
   const finalUrl = parseHttpsUrl(record.finalUrl);
+  if (!isSafeHttpsDestination(url) || (record.finalUrl && !isSafeHttpsDestination(finalUrl)) ||
+      isEhentaiImpersonation(url) || isEhentaiImpersonation(finalUrl)) return undefined;
+
+  const filename = record.filename?.trim();
   const zipName = /\.zip$/i.test(filename || "") ||
-    [url?.pathname, finalUrl?.pathname].some((path) => !!path && /\.zip$/i.test(path));
+    [url.pathname, finalUrl?.pathname].some((path) => !!path && /\.zip$/i.test(path));
   const mime = record.mime?.split(";", 1)[0].trim().toLowerCase();
-  if (mime && ZIP_MIME_TYPES.has(mime)) return true;
-  if (mime && mime !== "application/octet-stream") return false;
-  return zipName;
+  if (!(mime && ZIP_MIME_TYPES.has(mime)) &&
+      (!zipName || (mime && mime !== "application/octet-stream"))) return undefined;
+
+  const candidates = [record.url, record.finalUrl, record.referrer];
+  const identities = candidates.map(archiveIdentity);
+  if (candidates.some((candidate, i) => !identities[i] && isOfficialArchiverEndpoint(candidate)))
+    return undefined;
+  return {
+    identities: identities.filter((identity): identity is ArchiveIdentity => identity !== undefined),
+    archiveReferrer: identities[2] !== undefined,
+    officialDestination: isEhentaiHost(url) || isEhentaiHost(finalUrl),
+  };
 }
 
 function isOriginOnlyEhentaiReferrer(raw: string | undefined): boolean {
@@ -116,35 +128,14 @@ export function isEhentaiArchiveDownload(
   record: EhentaiArchiveRecord,
 ): boolean {
   const expectedUrl = ehentaiArchiveUrl(sourceUrl);
-  if (!expectedUrl || !hasZipFeature(record)) return false;
+  if (!expectedUrl) return false;
+  const evidence = readArchiveEvidence(record);
+  if (!evidence?.identities.length) return false;
   const expected = archiveIdentity(expectedUrl)!;
-  const candidates = [record.url, record.finalUrl, record.referrer];
-  if (candidates.some((candidate) => isOfficialArchiverEndpoint(candidate) && !archiveIdentity(candidate))) {
-    return false;
-  }
-  const identities = candidates.map(archiveIdentity).filter(
-    (identity): identity is ArchiveIdentity => identity !== undefined,
-  );
-  if (!identities.some((identity) => identity.gid === expected.gid && identity.token === expected.token)) {
-    return false;
-  }
-  if (identities.some((identity) => identity.gid !== expected.gid || identity.token !== expected.token)) {
-    return false;
-  }
-
-  const url = parseHttpsUrl(record.url);
-  const finalUrl = parseHttpsUrl(record.finalUrl);
-  if (!isSafeHttpsDestination(url)) return false;
-  if (record.finalUrl && !isSafeHttpsDestination(finalUrl)) return false;
-  if (isEhentaiImpersonation(url) || isEhentaiImpersonation(finalUrl)) return false;
-
   // A full exact archiver referrer is evidence of a browser-started official download,
   // including when E-Hentai redirects it to an HTTPS CDN.
-  const hasExactReferrer = identities.some(
-    (identity) => identity.gid === expected.gid && identity.token === expected.token,
-  ) && archiveIdentity(record.referrer) !== undefined;
-  if (hasExactReferrer) return true;
-  return [url, finalUrl].some(isEhentaiHost);
+  return (evidence.archiveReferrer || evidence.officialDestination) &&
+    evidence.identities.every(({ gid, token }) => gid === expected.gid && token === expected.token);
 }
 
 /** Identify a user-selected ZIP with a direct, origin-only E-Hentai referrer. */
@@ -152,37 +143,17 @@ export function isEhentaiArchiveCandidate(
   record: EhentaiArchiveRecord,
   sourceUrl?: string,
 ): boolean {
-  if (!hasZipFeature(record)) return false;
-  const url = parseHttpsUrl(record.url);
-  const finalUrl = parseHttpsUrl(record.finalUrl);
-  const destinations = [url, finalUrl];
-  if (!isSafeHttpsDestination(url)) return false;
-  if (record.finalUrl && !isSafeHttpsDestination(finalUrl)) return false;
-  if (isEhentaiImpersonation(url) || isEhentaiImpersonation(finalUrl)) return false;
-  const candidates = [record.url, record.finalUrl, record.referrer];
-  if (candidates.some((candidate) => isOfficialArchiverEndpoint(candidate) && !archiveIdentity(candidate))) {
-    return false;
-  }
-  const identities = candidates.map(archiveIdentity).filter(
-    (identity): identity is ArchiveIdentity => identity !== undefined,
-  );
+  const evidence = readArchiveEvidence(record);
+  if (!evidence) return false;
   if (sourceUrl) {
     const expectedUrl = ehentaiArchiveUrl(sourceUrl);
     if (!expectedUrl) return false;
     const expected = archiveIdentity(expectedUrl)!;
-    if (identities.some((identity) => identity.gid !== expected.gid || identity.token !== expected.token)) {
+    if (evidence.identities.some(({ gid, token }) => gid !== expected.gid || token !== expected.token)) {
       return false;
     }
   }
-  if (identities.length > 0) {
-    return destinations.some((destination) =>
-      isEhentaiHost(destination) || isSafeHttpsDestination(destination),
-    );
-  }
-  if (record.referrer === undefined && destinations.some(isEhentaiHost)) return true;
-  if (!isOriginOnlyEhentaiReferrer(record.referrer)) return false;
-  return [url, finalUrl].some((destination) =>
-    isEhentaiHost(destination) ||
-    isSafeHttpsDestination(destination),
-  );
+  return evidence.identities.length > 0 ||
+    (record.referrer === undefined && evidence.officialDestination) ||
+    isOriginOnlyEhentaiReferrer(record.referrer);
 }

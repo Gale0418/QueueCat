@@ -12,7 +12,7 @@ export const labels: Record<ItemStatus, string> = {
   verification: "需要驗證",
   handoff: "確認下載交接",
   downloading: "Chrome 下載中",
-  blocked: "需要你看一下",
+  blocked: "需手動確認",
   failed: "下載失敗",
   complete: "已完成",
 };
@@ -90,7 +90,7 @@ export function summary(state: AppState): {
     return {
       mascot: "confused",
       title: "需要確認下載狀態",
-      subtitle: active.reason || "先確認目前狀態，再讓貓貓繼續。",
+      subtitle: active.reason || "先確認這筆的狀態，沒問題再繼續。",
     };
   if (active?.status === "verification" && active.ehArchive)
     return {
@@ -101,9 +101,9 @@ export function summary(state: AppState): {
   if (active?.status === "verification")
     return {
       mascot: "verify",
-      title: "輪到你完成驗證了",
+      title: "需要你手動驗證一下",
       subtitle: state.running
-        ? "在原本的 Katfile 分頁完成驗證，貓貓會接著排。"
+        ? "到原分頁過完驗證，貓貓就會自動繼續。"
         : "排隊已暫停；驗證完成後按「繼續排隊」。",
     };
   if (
@@ -124,10 +124,10 @@ export function summary(state: AppState): {
   )
     return {
       mascot: "happy",
-      title: "這一輪下載完成了",
+      title: "全部下載完成了！",
       subtitle: state.items.some(isAttention)
-        ? "有幾筆留在待處理，方便你稍後檢查。"
-        : "下載紀錄都幫你收好了，休息一下吧。",
+        ? "有幾筆停在「待處理」，有空再看一下。"
+        : "這批項目都跑完了，紀錄都在「已完成」。",
     };
   if (!state.running)
     return {
@@ -136,20 +136,20 @@ export function summary(state: AppState): {
         active?.status === "downloading"
           ? "排隊暫停，下載繼續"
           : state.items.length
-            ? "準備好了，隨時出發"
-            : "把等待，交給貓貓。",
+            ? "清單已就緒"
+            : "讓貓貓幫你排隊吧！",
       subtitle:
         active?.status === "downloading"
           ? "排隊已暫停，Chrome 裡的下載會繼續。"
           : state.items.some((item) => item.status === "queued")
-            ? `已排好 ${state.items.filter((item) => item.status === "queued").length} 個下載，按「開始排隊」就出發。`
-            : "貼上 Katfile 網址，剩下的慢慢來。",
+            ? `已加入 ${state.items.filter((item) => item.status === "queued").length} 筆項目，按「開始排隊」即可執行。`
+            : "貼上下載網址，排好隊就能開始。",
     };
   if (state.externalWaitReason)
     return {
       mascot: state.externalTransfer ? "work" : "sleep",
       title: state.externalTransfer
-        ? "正在下載，貓貓顧著"
+        ? "下載中，貓貓盯場中"
         : "等目前那筆下載結束",
       subtitle: state.externalTransfer
         ? t("正在追蹤 Chrome 下載，完成後繼續佇列。")
@@ -158,16 +158,16 @@ export function summary(state: AppState): {
   if (active?.status === "waiting")
     return {
       mascot: "sleep",
-      title: "正在等網站放行",
+      title: "等待網站冷卻中",
       subtitle: "網站還在冷卻，貓貓幫你等。",
     };
   if (active?.status === "downloading")
     return {
       mascot: "work",
-      title: "正在下載，貓貓顧著",
+      title: "下載中，貓貓盯場中",
       subtitle: active.downloadPaused
         ? "目前檔案已在 Chrome 暫停；恢復後會繼續追蹤。"
-        : "這筆下載完成後，再輪到下一筆。",
+        : "跑完這筆就會自動接下一筆。",
     };
   if (active)
     return {
@@ -178,15 +178,15 @@ export function summary(state: AppState): {
   if (state.items.some((i) => i.status === "queued"))
     return {
       mascot: "sleep",
-      title: "等網站允許，再接著來",
-      subtitle: "佇列已保存，貓貓正在等候。",
+      title: "等候網站回應中",
+      subtitle: "清單已保存，等網站放行就會繼續。",
     };
   return {
     mascot: "happy",
-    title: "這一輪下載完成了",
+    title: "全部下載完成了！",
     subtitle: state.items.some(isAttention)
-      ? "有幾筆留在待處理，方便你稍後檢查。"
-      : "下載紀錄都幫你收好了，休息一下吧。",
+      ? "有幾筆停在「待處理」，有空再看一下。"
+      : "這批項目都跑完了，紀錄都在「已完成」。",
   };
 }
 export function briefReason(item: QueueItem): string {
@@ -204,7 +204,7 @@ export function briefReason(item: QueueItem): string {
     )[0];
     return sentence.length > 100 ? sentence.slice(0, 100) + "…" : sentence;
   }
-  return item.reason || "貓貓正在看網站的回應。";
+  return item.reason || "正在讀取網站回應。";
 }
 export function bytes(n?: number): string {
   if (n === undefined || n < 0 || !Number.isFinite(n)) return t("大小未知");

@@ -33,11 +33,11 @@ function cleanBaseName(name: string, index: number, extension: string): string {
   base = base.replace(/^[.\s]+/u, "").replace(TRAILING_DOTS_OR_WHITESPACE, "");
   if (!base) base = String(index + 1).padStart(4, "0");
 
-  if (WINDOWS_RESERVED_DEVICE.test(base)) base = `_${base}`;
-  const truncated = truncateUtf8(
-    base,
-    ARCHIVE_FILENAME_MAX_BYTES - utf8Length(extension),
-  ).replace(TRAILING_DOTS_OR_WHITESPACE, "");
+  const budget = ARCHIVE_FILENAME_MAX_BYTES - utf8Length(extension);
+  const truncated = truncateUtf8(base, budget).replace(TRAILING_DOTS_OR_WHITESPACE, "");
+  // Truncation and trimming can expose a reserved stem such as "CON".
+  if (WINDOWS_RESERVED_DEVICE.test(truncated))
+    return `_${truncateUtf8(truncated, budget - 1).replace(TRAILING_DOTS_OR_WHITESPACE, "")}`;
   return truncated || String(index + 1).padStart(4, "0");
 }
 

@@ -157,6 +157,28 @@ function fixture(seed?: AppState) {
 const url1 = "https://katfile.biz/ntrr1zdzt6i0/file.rar.html";
 const url2 = "https://katfile.com/abcdefghijkl/second.rar.html";
 
+it.each(["reader", "archive"] as const)("批次加入保留第一筆來源的順序，並各自去重 E-Hentai 的 %s 模式", async (ehentaiMode) => {
+  const { engine } = fixture();
+  const ehentai = "https://e-hentai.org/g/42/0123456789/";
+  const first = await engine.command({
+    kind: "add",
+    urls: [ehentai, url1, "https://hitomi.la/reader/42.html"],
+    ehentaiMode: ehentaiMode === "reader" ? "archive" : "reader",
+  });
+  const add = {
+    kind: "add",
+    ehentaiMode,
+    urls: [url1.replace(".biz", ".com"), url2, ehentai + "?p=4",
+      "https://hitomi.la/galleries/42.html", ehentai, "not a url", url2],
+  } as const;
+  const next = await engine.command({ ...add, urls: [...add.urls] });
+
+  expect(next.items.slice(0, first.items.length)).toEqual(first.items);
+  expect(next.items.slice(first.items.length).map((item) => item.sourceUrl)).toEqual([url2, ehentai]);
+  expect(Boolean(next.items.at(-1)?.ehArchive)).toBe(ehentaiMode === "archive");
+  expect((await engine.command({ ...add, urls: [...add.urls] })).items).toEqual(next.items);
+});
+
 describe("舊 cloud 來源的持久化遷移", () => {
   const cloud = "https://katfile.cloud/f2zz0o58k8ef/SO-37194.rar.html";
   const co = cloud.replace("katfile.cloud", "katfile.co");

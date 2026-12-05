@@ -1,23 +1,23 @@
 import type { LocaleMessages } from "./types";
 
 export const ja: LocaleMessages = {
-  tagline: "待つ時間は、ぜんぶ猫ちゃんにおまかせ。",
-  brandNote: "待ち時間は猫ちゃんが見守り、あなたの時間をもっと自由に。",
+  tagline: "順番待ちは猫ちゃんにおまかせ！",
+  brandNote: "貼るだけ、あとはおまかせ。",
   introduction: [
-    "QueueCat｜待つ時間は、ぜんぶ猫ちゃんにおまかせ。",
-    "Katfile のリンクをまとめて貼り付ければ、猫ちゃんが順番に並んで待機し、サイトの制限解除後に Chrome へダウンロードを引き渡します。",
-    "認証や確認が必要なときだけ声をかけるので、ずっと画面を見つめている必要はありません。",
-    "QueueCat のキューや履歴はすべてこのパソコン内にのみ保存され、小さなお部屋の看板猫ちゃんが一緒に待ってくれます。",
-    "現在は Katfile 専用の Chrome ローカル試用版（手動読み込みが必要）であり、実際のダウンロードフローは継続して検証中です。",
+    "QueueCat｜順番待ちは猫ちゃんにおまかせ！",
+    "複数のURLをまとめて貼るだけで順番にキュー処理し、待機時間後に Chrome でローカル保存します。",
+    "認証や確認が必要なときだけ通知するので、カウントダウン画面を見張り続ける必要はありません。",
+    "キューと履歴はこのPC内のみに保存。小さなお部屋の猫ちゃんが一緒に待ってくれます。",
+    "現在は手動読み込みが必要な Chrome ローカルテスト版で、実サイトの動作を継続検証中です。",
   ].join("\n"),
   shareTip:
     "製品の紹介文のみをコピーします。ダウンロード履歴や個人データは含まれません。",
-  footerQuote: "キューの整理は猫ちゃん、ダウンロードは Chrome が担当します。",
+  footerQuote: "キュー管理は QueueCat · 保存は Chrome",
 
   // Titles & Topbar
   popupTitle: "QueueCat",
   managerTitle: "QueueCat · ダウンロードキュー",
-  breadcrumbPrefix: "マイドキュメント",
+  breadcrumbPrefix: "ダウンロード管理",
   hostChip: "Katfile 無料ダウンロード",
 
   // Nav & Tabs
@@ -32,16 +32,15 @@ export const ja: LocaleMessages = {
   chromeDownloads: "Chrome ダウンロード履歴",
   settings: "環境設定",
   settingsShort: "設定",
-  localOnlyNote: "URL や履歴はこのパソコン内にのみ保存されます",
+  localOnlyNote: "このPC内のみに保存",
 
   // Companion & Hero
   runStatusWorking: "猫ちゃん当番中 ฅ(•ω•ฅ)",
   runStatusResting: "猫ちゃん休憩中 ฅ(－ω－)ฅ",
   mascotAlt: (title) => `${title}の看板猫ちゃん`,
   heroEmptySubtitle:
-    "Katfile の URL を貼り付ければ、キューは猫ちゃん、保存は Chrome。",
-  defaultHeroSubtitle:
-    "Katfile の URL を貼り付けて、あとはのんびり待ちましょう。",
+    "URLを貼るだけ。順番待ちは QueueCat、保存は Chrome。",
+  defaultHeroSubtitle: "URLを貼ってキューを始めましょう。",
   actionAddUrls: "ダウンロードURLを追加",
   actionAddShort: "URLを追加",
   actionCheckDownloadStatus: "ダウンロード状態を確認",
@@ -53,12 +52,12 @@ export const ja: LocaleMessages = {
 
   // First Promise
   promiseAria: "QueueCat がサポートすること",
-  promise1Title: "まとめて貼り付け",
-  promise1Desc: "複数の URL を順番に自動処理",
-  promise2Title: "作業に集中",
-  promise2Desc: "待ち時間のカウントダウンはおまかせ",
-  promise3Title: "必要なときだけ戻る",
-  promise3Desc: "認証や手動確認のときだけご案内",
+  promise1Title: "まとめて貼付",
+  promise1Desc: "複数URLを一度に整理",
+  promise2Title: "自動カウント待機",
+  promise2Desc: "画面を見張る必要なし",
+  promise3Title: "必要時だけ通知",
+  promise3Desc: "認証や確認時のみお知らせ",
 
   // Current Section
   currentSectionAria: "現在のダウンロード",
@@ -113,7 +112,7 @@ export const ja: LocaleMessages = {
   notificationsLabel: "デスクトップ通知",
   notificationsHint:
     "認証・手動確認が必要な場合や、すべてのダウンロードが完了したときに通知します。",
-  testNotificationLabel: "通知が届くか確認",
+  testNotificationLabel: "通知テスト",
   testNotificationBtn: "テスト通知を送信",
   notificationDenied:
     "通知が無効になっています。Chrome / Windows の設定から許可してください。",
@@ -126,19 +125,18 @@ export const ja: LocaleMessages = {
   themeDark: "ダーク",
   reducedMotionLabel: "視覚効果を減らす",
   reducedMotionHint:
-    "猫ちゃんは常に静止画イラストです。この設定は画面のトランジションを軽減します。",
+    "進捗シマーや背景エフェクト、画面遷移アニメを無効にします（イラストは静止画のまま）。",
   settingsHelp:
     "保存先フォルダーや保存ダイアログの表示は Chrome の設定に準拠します。一時停止・再開・キャンセルは Chrome のダウンロード履歴画面で行ってください。",
-  shortcutSummary: "便利なショートカット",
+  shortcutSummary: "ショートカット一覧",
   shortcutCtrlEnter:
-    "URL を貼り付け後すぐ追加します（自動ダウンロードは開始されません）。",
-  shortcutAltArrows:
-    "待機中アイテムの順序を並べ替えます。矢印ボタンでも操作可能です。",
+    "貼り付けたURLをすぐキューに追加（自動開始なし）。",
+  shortcutAltArrows: "待機中アイテムの順番をすばやく入れ替え。",
   shortcutEscape:
-    "パネルやファイル詳細を閉じます。ダウンロードの中断・キャンセルは行われません。",
-  aboutTitle: "ダウンロード待ちも、ほっこり癒しの時間に。",
+    "開いているパネル・設定・詳細を閉じます（ダウンロードには影響なし）。",
+  aboutTitle: "QueueCat について",
   aboutDesc:
-    "QueueCat は並び待ちを猫ちゃんに任せて、あなたの時間をお返しします。Katfile 専用、ファイル保存は Chrome、履歴はすべてローカル保存。",
+    "複数サイトのキュー管理とギャラリー保存に対応。ファイルはすべて Chrome がローカル保存します。",
   shareIntroLabel: "友達に紹介する",
   copyIntroBtn: "紹介文をコピー",
   copyIntroNote: "製品の紹介文のみをコピーします。個人データは含まれません。",
@@ -155,20 +153,19 @@ export const ja: LocaleMessages = {
   actionShowFileAria: "フォルダーに表示",
   actionRemoveAria: "項目を削除",
   actionStopRemove: "停止して削除",
-  emptyQueueTitle: "待機中のファイルはありません ฅ(－ω－)ฅ",
-  emptyQueueDesc:
-    "Katfile の URL を貼り付けて、猫ちゃんをお仕事に向かわせましょう。",
+  emptyQueueTitle: "キューは空です",
+  emptyQueueDesc: "対応サイトのURLを貼るとキューを始められます。",
   emptyQueueBtn: "最初のURLを追加",
-  emptyAttentionTitle: "確認が必要な項目はありません ฅ(•ω•ฅ)",
-  emptyAttentionDesc: "中断した項目や確認が必要な項目はここに残ります。",
-  emptyCompleteTitle: "完了したダウンロードはここに整理されます ฅ(＾・ω・＾ฅ)",
+  emptyAttentionTitle: "要確認の項目はありません",
+  emptyAttentionDesc: "失敗や中断した項目はここにまとまります。",
+  emptyCompleteTitle: "完了した履歴はまだありません",
   emptyCompleteDesc:
-    "ファイル本体は Chrome が保存し、猫ちゃんは履歴のみ保管します。",
+    "ファイル本体は Chrome が保存し、ここには履歴のみ残ります。",
 
   // Details
   detailsSectionAria: "ファイル詳細",
-  detailsEmptyTitle: "どのファイルにも、それぞれのペースがあります",
-  detailsEmptyDesc: "リストからファイルを選択して、URLや履歴を確認できます。",
+  detailsEmptyTitle: "項目を選ぶと詳細を表示",
+  detailsEmptyDesc: "元URLや解凍情報、処理履歴をここで確認できます。",
   detailsTitle: "ファイル詳細",
   closeDetailAria: "詳細を閉じる",
   detailsWaitingFileName: "サイトからのファイル名を待機中",
@@ -198,10 +195,9 @@ export const ja: LocaleMessages = {
   toastCopyIntroFallback:
     "自動コピーに失敗しました。テキストを選択しましたので手動でコピーしてください。",
   toastMovedItem: (pos, total) => `${total} 件中 ${pos} 番目に移動しました。`,
-  toastAddedRunning: (n) =>
-    `猫ちゃんが受け取りました！${n} 件のダウンロードをキューに追加しました ฅ(•ω•ฅ)`,
+  toastAddedRunning: (n) => `${n} 件をキューに追加しました。`,
   toastAddedPaused: (n) =>
-    `猫ちゃんが受け取りました！${n} 件をセットしました。「キューを開始」でスタートします ฅ(•ω•ฅ)`,
+    `${n} 件をセットしました。「キューを開始」で実行します。`,
   toastAdoptLinked:
     "Chrome のダウンロードと連携しました。猫ちゃんが追跡を続けます。",
   toastAdoptBlocked:
@@ -215,8 +211,7 @@ export const ja: LocaleMessages = {
     `待機 ${queue} · 完了 ${complete} · 要確認 ${attention}`,
   btnOpenManager: "フル管理画面",
   btnShare: "友達に紹介する",
-  footerCatQuote:
-    "キューの整理は猫ちゃん、ダウンロードは Chrome が担当します。",
+  footerCatQuote: "キュー管理は QueueCat · 保存は Chrome",
 
   // Status Labels
   statusQueued: "待機中",
@@ -232,38 +227,36 @@ export const ja: LocaleMessages = {
   // Companion Summary
   summaryBlockedTitle: "ダウンロード状態の確認が必要です",
   summaryExternalDownloadingTitle: "現在のダウンロード完了を待機中",
-  summaryBlockedSubtitle:
-    "現在の状態を確認してから、猫ちゃんを再開させてください。",
-  summaryVerificationTitle: "認証の完了をお願いします",
+  summaryBlockedSubtitle: "状態を確認してから再開してください。",
+  summaryVerificationTitle: "手動認証が必要です",
   summaryVerificationSubtitleRunning:
-    "元の Katfile タブで認証を完了してください。猫ちゃんがキューを引き継ぎます。",
+    "元のタブで認証を終えると自動で再開します。",
   summaryVerificationSubtitlePaused:
     "キューを一時停止しました。認証後に「キューを再開」を押してください。",
-  summaryCycleCompleteTitle: "このラウンドのダウンロードが完了しました",
+  summaryCycleCompleteTitle: "ダウンロードが完了しました！",
   summaryCycleCompleteSubtitleAttention:
-    "要確認に残っている項目があります。あとで確認してくださいね。",
+    "要確認にいくつか残っています。あとで確認してください。",
   summaryCycleCompleteSubtitleRest:
-    "ダウンロード履歴を整理しておきました。少し休憩しましょう！",
+    "すべて完了しました。履歴は「完了済み」で確認できます。",
   summaryPausedDownloadingTitle: "キュー停止中、ダウンロードは継続中",
   summaryPausedDownloadingSubtitle:
     "キューは一時停止中ですが、Chrome でのダウンロードは継続されます。",
-  summaryReadyToGoTitle: "準備完了、いつでも出発できます",
+  summaryReadyToGoTitle: "準備完了",
   summaryReadyToGoSubtitleWithQueued: (count) =>
-    `${count} 件のダウンロードを準備しました。「キューを開始」でスタートします。`,
-  summaryReadyToGoSubtitleNoQueued:
-    "Katfile の URL を貼り付けて、あとはのんびり待ちましょう。",
-  summaryWaitingCooldownTitle: "サイトの制限解除を待機中",
+    `${count} 件待機中。「キューを開始」で開始します。`,
+  summaryReadyToGoSubtitleNoQueued: "URLを貼ってキューを始めましょう。",
+  summaryWaitingCooldownTitle: "サイトのクールダウン待機中",
   summaryWaitingCooldownSubtitle:
     "サイトがクールダウン中です。猫ちゃんが代わりに待機しています。",
-  summaryDownloadingTitle: "ダウンロード中、猫ちゃんが見守り中",
+  summaryDownloadingTitle: "ダウンロード中",
   summaryDownloadingSubtitlePaused:
     "ファイルは Chrome 側で一時停止中です。再開され次第追跡を続けます。",
   summaryDownloadingSubtitleNormal:
-    "このファイルが完了したら、次のダウンロードに進みます。",
+    "このファイルが終わると自動で次に進みます。",
   summaryPreparingTitle: "ダウンロードの準備中",
-  summaryQueuedWaitingSiteTitle: "サイトの許可を待ってから再開します",
+  summaryQueuedWaitingSiteTitle: "サイトの応答待ち",
   summaryQueuedWaitingSiteSubtitle:
-    "キューは保存済みです。猫ちゃんが待機しています。",
+    "キューは保存済みです。許可され次第再開します。",
 
   // Brief Reason
   briefWaiting: "カウントダウン終了後、サイトを再確認します。",
@@ -271,7 +264,7 @@ export const ja: LocaleMessages = {
   briefPreparing: "サイトの状態を確認中...",
   briefTabTrackingLost: "作業タブの追跡が中断されました。",
   briefBlockedDefault: "現在の状態を確認する必要があります。",
-  briefFallbackWatching: "猫ちゃんがサイトの応答を見守っています。",
+  briefFallbackWatching: "サイトの応答を確認中。",
 
   // Notifications
   notifyCycleCompleteTitle: "QueueCat キュー完了",
