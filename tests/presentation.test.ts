@@ -82,4 +82,39 @@ describe("狀態與未知資料呈現", () => {
     expect(briefReason(waiting)).not.toContain("升級");
     expect(waiting.reason).toBe(reason);
   });
+  it("圖庫限流冷卻等待時顯示睡眠貓與已暫存頁數", () => {
+    const waitingGallery: QueueItem = {
+      ...item,
+      sourceUrl: "https://e-hentai.org/g/2619777/7f1a38e1ce/",
+      status: "waiting",
+      reason: "gallery_rate_limited_waiting",
+      waitUntil: Date.now() + 60_000,
+      gallery: {
+        id: "2619777",
+        completed: 0,
+        total: 1749,
+        output: "zip",
+        archive: {
+          key: "1",
+          fingerprint: "fp",
+          staged: 557,
+          bytes: 12345,
+          phase: "collecting",
+        },
+      },
+    };
+    const state = {
+      ...initialState(),
+      running: true,
+      activeId: waitingGallery.id,
+      activeIds: { ehentai: waitingGallery.id },
+      items: [waitingGallery],
+    };
+    expect(summary(state)).toMatchObject({
+      mascot: "sleep",
+      title: "等待網站冷卻中",
+      subtitle: "已暫存 557 / 1749 頁",
+    });
+    expect(briefReason(waitingGallery)).toContain("冷卻倒數結束後會自動繼續");
+  });
 });

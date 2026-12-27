@@ -114,6 +114,12 @@ export interface AppState {
   activeIds?: Partial<Record<QueueLane, string>>;
   /** Sources stopped by a site limit or an unverified handoff. */
   pausedLanes?: QueueLane[];
+  /** Adaptive E-Hentai HTML pacing persisted across service worker sleep. */
+  ehPacing?: {
+    intervalMs: number;
+    successStreak: number;
+    consecutiveBans: number;
+  };
   hostNotBefore?: number;
   items: QueueItem[];
   settings: Settings;

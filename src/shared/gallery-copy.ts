@@ -138,6 +138,11 @@ export const galleryCopyEntries = {
     "zh-TW": "這個網站已限制請求，本站佇列暫停，已暫存的頁面會保留。請等限制解除後再重試。",
     ja: "サイトがアクセスを制限しています。このサイトのキューを一時停止し、一時保存済みのページを保持します。制限が解除されたら再試行してください。",
   },
+  rateLimitedWaiting: {
+    en: "Site cooldown active. QueueCat will resume automatically once the wait ends (staged pages are kept).",
+    "zh-TW": "網站暫時限流，冷卻倒數結束後會自動繼續（已暫存頁面會保留）。",
+    ja: "サイトのクールダウン中です。待機終了後に自動で再開します（一時保存済みのページは保持されます）。",
+  },
   unsupportedMedia: {
     en: "This work contains unsupported media, such as video.",
     "zh-TW": "這筆作品含有目前不支援的媒體，例如影片。",

@@ -29,6 +29,11 @@ import {
   normalizeSource,
   sourceKey,
 } from "../shared/urls";
+import {
+  EH_READER_MAX_INTERVAL_MS,
+  EH_READER_REQUEST_INTERVAL_MS,
+  extractRetryAfterMs,
+} from "./gallery-site-http";
 import { isGalleryMediaUrl, parseGallerySource, type GallerySite } from "../shared/gallery-sources";
 import {
   ehentaiArchiveUrl,
@@ -98,6 +103,11 @@ export interface EnginePorts {
     ehentaiImageRoute?(image: GalleryImage, sourceUrl: string, useTab?: true): Promise<GalleryImageRoute>;
     prepare?(url: string): Promise<string>;
     release?(blobUrl: string): Promise<void>;
+    pacing?: {
+      apply(state?: { intervalMs?: number; successStreak?: number }): void;
+      onRateLimit(): { intervalMs: number; successStreak: number };
+      onSuccess(): { intervalMs: number; successStreak: number };
+    };
     archive?: {
       stagePage(input: {
         key: string;
@@ -159,6 +169,9 @@ const HITOMI_IMAGE_HOSTS = new Set([
   "w1.gold-usergeneratedcontent.net",
   "w2.gold-usergeneratedcontent.net",
 ]);
+const GALLERY_COOLDOWN_BUFFER_MS = 3 * 60_000;
+const GALLERY_COOLDOWN_MAX_MS = 24 * 60 * 60_000;
+const GALLERY_COOLDOWN_MAX_CONSECUTIVE = 2;
 
 type ManifestResult = { manifest: GalleryManifest } | { error: unknown };
 
@@ -624,6 +637,100 @@ export class QueueEngine {
     await this.save(s);
     if (continueQueue && s.running) await this.pump(s);
   }
+  private syncEhentaiPacing(s: AppState): void {
+    this.p.gallery?.pacing?.apply(s.ehPacing);
+  }
+  private noteEhentaiRateLimit(s: AppState): number {
+    this.syncEhentaiPacing(s);
+    const updated = this.p.gallery?.pacing?.onRateLimit();
+    const fallbackInterval = Math.min(
+      EH_READER_MAX_INTERVAL_MS,
+      Math.max(
+        EH_READER_REQUEST_INTERVAL_MS,
+        (s.ehPacing?.intervalMs || EH_READER_REQUEST_INTERVAL_MS) * 2,
+      ),
+    );
+    const consecutiveBans = (s.ehPacing?.consecutiveBans || 0) + 1;
+    s.ehPacing = {
+      intervalMs: updated?.intervalMs ?? fallbackInterval,
+      successStreak: updated?.successStreak ?? 0,
+      consecutiveBans,
+    };
+    return consecutiveBans;
+  }
+  private noteEhentaiSuccess(s: AppState): void {
+    this.syncEhentaiPacing(s);
+    const updated = this.p.gallery?.pacing?.onSuccess();
+    if (updated) {
+      if (
+        updated.intervalMs <= EH_READER_REQUEST_INTERVAL_MS &&
+        updated.successStreak === 0
+      ) {
+        s.ehPacing = undefined;
+      } else {
+        s.ehPacing = {
+          intervalMs: updated.intervalMs,
+          successStreak: updated.successStreak,
+          consecutiveBans: 0,
+        };
+      }
+    } else if (s.ehPacing?.consecutiveBans) {
+      s.ehPacing = { ...s.ehPacing, consecutiveBans: 0 };
+    }
+  }
+  private async handleGalleryRateLimit(
+    s: AppState,
+    item: QueueItem,
+    error: unknown,
+    continueQueue = true,
+  ): Promise<void> {
+    if (isTerminal(item.status)) return;
+    const isEhentai = queueLane(item) === "ehentai";
+    const consecutiveBans = isEhentai ? this.noteEhentaiRateLimit(s) : 1;
+    const retryAfterMs = extractRetryAfterMs(error);
+    if (
+      s.running &&
+      retryAfterMs !== undefined &&
+      retryAfterMs > 0 &&
+      retryAfterMs <= GALLERY_COOLDOWN_MAX_MS &&
+      consecutiveBans <= GALLERY_COOLDOWN_MAX_CONSECUTIVE
+    ) {
+      await this.releaseGalleryBlob(item);
+      this.activate(s, item);
+      item.status = "waiting";
+      item.reason = "gallery_rate_limited_waiting";
+      item.waitUntil = this.p.now() + retryAfterMs + GALLERY_COOLDOWN_BUFFER_MS;
+      const waitMinutes = Math.max(
+        1,
+        Math.ceil((item.waitUntil - this.p.now()) / 60_000),
+      );
+      const intervalSeconds = (
+        (s.ehPacing?.intervalMs || EH_READER_REQUEST_INTERVAL_MS) / 1000
+      )
+        .toFixed(1)
+        .replace(/\.0$/, "");
+      this.event(
+        item,
+        isEhentai
+          ? `網站暫時限流，約 ${waitMinutes} 分鐘後自動繼續（含緩衝，恢復後降速至 ${intervalSeconds} 秒／頁）`
+          : `網站暫時限流，約 ${waitMinutes} 分鐘後自動繼續（含緩衝）`,
+      );
+      await this.save(s);
+      await this.arm(s);
+      return;
+    }
+    await this.failGallery(s, item, "gallery_rate_limited", continueQueue);
+  }
+  private async resumeWaitingGallery(s: AppState, item: QueueItem): Promise<void> {
+    if (!item.gallery || item.status !== "waiting") return;
+    if (!s.running || (item.waitUntil || 0) > this.p.now()) return;
+    this.syncEhentaiPacing(s);
+    item.waitUntil = undefined;
+    item.reason = undefined;
+    this.event(item, "限流冷卻結束，自動繼續下載");
+    await this.save(s);
+    await this.startGalleryPage(s, item, !item.gallery.images);
+  }
   private async failGalleryArchive(
     s: AppState,
     item: QueueItem,
@@ -671,7 +778,7 @@ export class QueueEngine {
       const item = s.items.find((candidate) => candidate.id === id);
       if (!item || !this.isActive(s, item) || item.status !== "preparing") return;
       if ("error" in result && this.galleryArchiveFailureCode(result.error) === "gallery_rate_limited") {
-        await this.failGallery(s, item, "gallery_rate_limited");
+        await this.handleGalleryRateLimit(s, item, result.error);
         return;
       }
       if (controller.signal.aborted || !this.galleryArchiveControlCurrent(s)) {
@@ -702,9 +809,11 @@ export class QueueEngine {
       !s.running ||
       (this.active(s, queueLane(item)) !== undefined && !this.isActive(s, item)) ||
       item.downloadId !== undefined ||
-      ["blocked", "failed", "complete"].includes(item.status)
+      ["blocked", "failed", "complete"].includes(item.status) ||
+      (item.status === "waiting" && (item.waitUntil || 0) > this.p.now())
     )
       return;
+    if (queueLane(item) === "ehentai") this.syncEhentaiPacing(s);
     if (item.action?.kind === "download") {
       await this.recoverGalleryHandoff(s, item);
       return;
@@ -1054,15 +1163,22 @@ export class QueueEngine {
         )) !== fingerprint
       )
         return;
-      if (usedTab && target.gallery) target.gallery.readerTab = true;
       if (error !== undefined) {
-        await this.failGalleryArchive(
-          current,
-          target,
-          this.galleryArchiveFailureCode(error),
-        );
+        const code = this.galleryArchiveFailureCode(error);
+        if (code === "gallery_rate_limited") {
+          const canContinue = this.galleryArchiveControlCurrent(current);
+          await this.handleGalleryRateLimit(current, target, error, false);
+          if (canContinue && this.galleryArchiveControlCurrent(current))
+            await this.pump(current);
+          return;
+        }
+        if (usedTab && target.gallery) target.gallery.readerTab = true;
+        await this.failGalleryArchive(current, target, code);
         return;
       }
+      if (usedTab && target.gallery) target.gallery.readerTab = true;
+      if (parseGallerySource(target.sourceUrl)?.site === "ehentai")
+        this.noteEhentaiSuccess(current);
       if (
         !receipt ||
         !Number.isSafeInteger(receipt.staged) ||
@@ -1476,8 +1592,12 @@ export class QueueEngine {
         continue;
       if (item.status === "waiting") {
         const waitUntil = item.waitUntil ?? now;
-        const waitingOnChrome = queueLane(item) === "katfile" && s.externalDownloadId !== undefined;
-        when = Math.min(when, waitingOnChrome && waitUntil <= now ? tick : waitUntil, tick);
+        if (item.gallery) {
+          when = Math.min(when, Math.max(waitUntil, now + 1_000));
+        } else {
+          const waitingOnChrome = queueLane(item) === "katfile" && s.externalDownloadId !== undefined;
+          when = Math.min(when, waitingOnChrome && waitUntil <= now ? tick : waitUntil, tick);
+        }
       }
       else {
         const unknownAt = this.unknownSince.get(item.id);
@@ -1886,19 +2006,15 @@ export class QueueEngine {
                 },
               ]
             : planExtractions(selected);
-          if (
-            !groups.length ||
-            groups.length > 100 ||
-            groups.some((g) =>
-              s.extractions?.some(
-                (old) =>
-                  old.status !== "failed" &&
-                  old.status !== "complete" &&
-                  old.itemIds.some((id) => g.itemIds.includes(id)),
-              ),
-            )
-          )
-            throw new Error("invalid_archive");
+          if (!groups.length || groups.length > 100) throw new Error("invalid_archive");
+          const selectedIds = new Set(groups.flatMap((group) => group.itemIds));
+          const superseded = new Set(
+            (s.extractions || []).filter((old) => old.itemIds.some((id) => selectedIds.has(id))),
+          );
+          for (const old of superseded) {
+            if (old.status !== "failed" && old.status !== "complete")
+              throw new Error("invalid_archive");
+          }
           const ping = await this.native({ op: "ping" });
           if (!ping.ok || !ping.sevenZipAvailable)
             throw new Error("engine_unavailable");
@@ -1923,24 +2039,11 @@ export class QueueEngine {
               }
             throw error;
           }
-          const superseded = (s.extractions || []).filter((old) =>
-            groups.some((g) =>
-              old.itemIds.some((id) => g.itemIds.includes(id)),
-            ),
-          );
           s.extractions = [
-            ...(s.extractions || []).filter(
-              (old) =>
-                !groups.some((g) =>
-                  old.itemIds.some((id) => g.itemIds.includes(id)),
-                ),
-            ),
+            ...(s.extractions || []).filter((old) => !superseded.has(old)),
             ...groups,
           ];
-          this.queueSecretCleanup(
-            s,
-            superseded.map((g) => g.secretId || g.id),
-          );
+          this.queueSecretCleanup(s, Array.from(superseded, (g) => g.secretId || g.id));
           s.nativeHelper = { available: true, engineAvailable: true };
         }
         s.items.push(...additions);
@@ -1973,8 +2076,11 @@ export class QueueEngine {
         for (const item of activeQueueItems(s)) {
           if (item.ehArchive && item.downloadId === undefined)
             await this.recoverEhentaiDownload(s, item);
-          else if (item.gallery && item.downloadId === undefined)
-            await this.startGalleryPage(s, item, true);
+          else if (item.gallery && item.downloadId === undefined) {
+            if (item.status === "waiting")
+              await this.resumeWaitingGallery(s, item);
+            else await this.startGalleryPage(s, item, true);
+          }
         }
         await this.pump(s);
         return structuredClone(await this.load());
@@ -2248,25 +2354,23 @@ export class QueueEngine {
         await this.arm(await this.load());
         return structuredClone(await this.load());
       }
-      case "clear-complete":
-        const completedSecrets = (s.extractions || [])
-          .filter((g) => g.status === "complete")
-          .map((g) => g.secretId || g.id);
-        s.items = s.items.filter(
-          (x) =>
-            x.status !== "complete" ||
-            s.extractions?.some(
-              (g) => g.itemIds.includes(x.id) && g.status !== "complete",
-            ),
-        );
-        s.extractions = s.extractions?.filter((g) =>
-          g.itemIds.some((id) => s.items.some((i) => i.id === id)),
-        );
+      case "clear-complete": {
+        // A completed download may still be needed by an unfinished extraction.
+        const completedSecrets: string[] = [];
+        const required = new Set<string>();
+        for (const group of s.extractions || []) {
+          if (group.status === "complete") completedSecrets.push(group.secretId || group.id);
+          else for (const id of group.itemIds) required.add(id);
+        }
+        s.items = s.items.filter((item) => item.status !== "complete" || required.has(item.id));
+        const retained = new Set(s.items.map((item) => item.id));
+        s.extractions = s.extractions?.filter((group) => group.itemIds.some((id) => retained.has(id)));
         this.queueSecretCleanup(s, completedSecrets);
         await this.save(s);
         await this.cleanSecrets(s);
         await this.arm(s);
         return structuredClone(s);
+      }
       case "check-helper": {
         try {
           const r = await this.native({ op: "ping" });
@@ -2475,8 +2579,12 @@ export class QueueEngine {
     return structuredClone(await this.load());
   }
   private requeueDownload(s: AppState, item: QueueItem): void {
-    if (item.reason === "gallery_rate_limited")
+    if (item.reason === "gallery_rate_limited") {
       s.pausedLanes = s.pausedLanes?.filter((lane) => lane !== queueLane(item));
+      if (queueLane(item) === "ehentai" && s.ehPacing?.consecutiveBans) {
+        s.ehPacing = { ...s.ehPacing, consecutiveBans: 0 };
+      }
+    }
     this.deactivate(s, item);
     this.unknownSince.delete(item.id);
     item.status = "queued";
@@ -3487,6 +3595,7 @@ export class QueueEngine {
     await this.save(s);
   }
   private async recoverGalleryLanes(s: AppState): Promise<void> {
+    this.syncEhentaiPacing(s);
     for (const item of activeQueueItems(s)) {
       if (item.ehArchive) {
         if (item.downloadId !== undefined) await this.syncDownload(s, item);
@@ -3496,6 +3605,8 @@ export class QueueEngine {
           await this.syncGalleryDownload(s, item);
         else if (item.action?.kind === "download")
           await this.recoverGalleryHandoff(s, item);
+        else if (item.status === "waiting")
+          await this.resumeWaitingGallery(s, item);
         else if (s.running && !["blocked", "failed", "complete"].includes(item.status))
           await this.startGalleryPage(s, item, true);
       }

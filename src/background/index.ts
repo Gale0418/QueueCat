@@ -1,5 +1,10 @@
 import { QueueEngine, type DownloadRecord } from "./engine";
 import { createGallerySiteClient } from "./gallery-site-client";
+import {
+  recordEhentaiRateLimit,
+  recordEhentaiSuccess,
+  restoreEhentaiPacingState,
+} from "./gallery-site-http";
 import { createGalleryTransport } from "./gallery-transport";
 import { GELBOORU_SESSION_KEY, gelbooruCredentials } from "../shared/gelbooru-session";
 import type { Request } from "../shared/types";
@@ -16,6 +21,11 @@ const ports = {
       return gelbooruCredentials(session?.[GELBOORU_SESSION_KEY]);
     }),
     ...createGalleryTransport(),
+    pacing: {
+      apply: restoreEhentaiPacingState,
+      onRateLimit: recordEhentaiRateLimit,
+      onSuccess: recordEhentaiSuccess,
+    },
   },
   native: {
     request(message: NativeRequest): Promise<NativeReply> {

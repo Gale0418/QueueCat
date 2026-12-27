@@ -8,6 +8,8 @@ import {
   elementText,
   gallerySiteError,
   htmlElements,
+  isEhentaiRateLimitText,
+  parseEhentaiBanDurationMs,
   type GalleryHttp,
 } from "./gallery-site-http";
 
@@ -19,8 +21,8 @@ const GALLERY_URL_PATTERN = /^\/g\/([1-9]\d{0,9})\/([a-f\d]{10})\/?$/i;
 
 type HtmlElement = ReturnType<typeof htmlElements>[number];
 
-function fail(code = "gallery_invalid_metadata"): never {
-  throw gallerySiteError(code);
+function fail(code = "gallery_invalid_metadata", retryAfterMs?: number): never {
+  throw gallerySiteError(code, retryAfterMs);
 }
 
 function hasClass(element: HtmlElement, name: string): boolean {
@@ -106,12 +108,8 @@ function unexpectedResponse(html: string): never {
   ) {
     return fail("gallery_content_warning");
   }
-  if (
-    /\b(?:bandwidth (?:limit )?exceeded|could not get dispatch for image|quota exceeded|exceeded your image viewing limits|daily limit exceeded|too many requests|rate limited|opening pages too fast|temporarily banned for excessive pageloads)\b/.test(
-      text,
-    )
-  ) {
-    return fail("gallery_rate_limited");
+  if (isEhentaiRateLimitText(html)) {
+    return fail("gallery_rate_limited", parseEhentaiBanDurationMs(html));
   }
   if (
     /\b(?:please log in|login required|sign in to view|access denied)\b/.test(

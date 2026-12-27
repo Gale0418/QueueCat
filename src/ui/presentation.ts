@@ -59,6 +59,12 @@ export function summary(state: AppState): {
             : getLocale(messageLanguage()).notifyQueuePausedTitle,
         subtitle: galleryCopy("retryTip"),
       };
+    if (active.status === "waiting")
+      return {
+        mascot: "sleep",
+        title: "等待網站冷卻中",
+        subtitle: galleryPageProgress(active),
+      };
     return {
       mascot: "work",
       title:

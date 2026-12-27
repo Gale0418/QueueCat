@@ -14,9 +14,11 @@ const REQUEST_TIMEOUT_MS = 20_000;
 const REOPEN_TIMEOUT_MS = 30_000;
 const REOPEN_POLL_MS = 200;
 
-type TabCheckResult = { ok: true } | { ok: false };
+type TabCheckResult =
+  | { ok: true }
+  | { ok: false; rateLimited?: true; retryAfterMs?: number };
 type TabFetchResult =
-  | { ok: true; status: number; text: string }
+  | { ok: true; status: number; text: string; retryAfterMs?: number }
   | { ok: false; kind: "page" | "request" | "timeout" | "response-too-large" };
 
 function fail(code = "gallery_reader_tab_required"): never {
@@ -55,6 +57,43 @@ function checkEhentaiGalleryDocument(
       'a[href^="/s/"], a[href^="https://e-hentai.org/s/"]',
     )
   ) {
+    const bodyText = (
+      document.body?.innerText ||
+      document.documentElement?.textContent ||
+      ""
+    )
+      .slice(0, 8_192)
+      .replace(/\s+/g, " ");
+    if (
+      /\b(?:bandwidth (?:limit )?exceeded|could not get dispatch for image|quota exceeded|exceeded your image viewing limits|daily limit exceeded|too many requests|rate limited|opening pages too fast|excessive (?:request rate|pageloads)|ip address has been (?:temporarily )?banned|temporarily banned (?:for|due to))\b/i.test(
+        bodyText,
+      )
+    ) {
+      const clause =
+        /\bban\s+expires\s+in\s+([^.!?\n;]{1,120})/i.exec(bodyText)?.[1] ??
+        /\bexpires\s+in\s+([^.!?\n;]{1,120})/i.exec(bodyText)?.[1];
+      let retryAfterMs: number | undefined;
+      if (clause) {
+        let totalMs = 0;
+        let matched = false;
+        for (const part of clause.matchAll(
+          /(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?)\b/gi,
+        )) {
+          const amount = Number(part[1]);
+          if (!Number.isSafeInteger(amount) || amount < 0) continue;
+          const unit = part[2].toLowerCase();
+          if (unit.startsWith("day")) totalMs += amount * 86_400_000;
+          else if (unit.startsWith("h")) totalMs += amount * 3_600_000;
+          else if (unit.startsWith("m")) totalMs += amount * 60_000;
+          else if (unit.startsWith("s")) totalMs += amount * 1_000;
+          matched = true;
+        }
+        if (matched && totalMs > 0 && Number.isSafeInteger(totalMs)) {
+          retryAfterMs = totalMs;
+        }
+      }
+      return { ok: false, rateLimited: true, ...(retryAfterMs ? { retryAfterMs } : {}) };
+    }
     return { ok: false };
   }
   return { ok: true };
@@ -157,8 +196,98 @@ async function fetchEhentaiDocument(
       signal: AbortSignal.timeout(20_000),
     });
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      return { ok: true, status: response.status, text: "" };
+      const parseRetryHeader = () => {
+        const rawHeader = response.headers.get("retry-after")?.trim();
+        if (!rawHeader) return undefined;
+        if (/^\d+$/.test(rawHeader)) {
+          const sec = Number(rawHeader);
+          return Number.isSafeInteger(sec) && sec > 0 ? sec * 1_000 : undefined;
+        }
+        const parsed = Date.parse(rawHeader);
+        if (!Number.isFinite(parsed)) return undefined;
+        const delta = parsed - Date.now();
+        return delta > 0 ? Math.ceil(delta) : undefined;
+      };
+      if ((response.status === 403 || response.status === 503) && response.body) {
+        const peekReader = response.body.getReader();
+        const peekDecoder = new TextDecoder();
+        let peekBytes = 0;
+        let snippet = "";
+        try {
+          while (peekBytes < 8_192) {
+            const part = await peekReader.read();
+            if (part.done) {
+              snippet += peekDecoder.decode();
+              break;
+            }
+            const remaining = 8_192 - peekBytes;
+            const slice =
+              part.value.byteLength > remaining
+                ? part.value.subarray(0, remaining)
+                : part.value;
+            peekBytes += slice.byteLength;
+            snippet += peekDecoder.decode(slice, { stream: true });
+            if (peekBytes >= 8_192) {
+              snippet += peekDecoder.decode();
+              break;
+            }
+          }
+        } catch {
+          snippet = "";
+        } finally {
+          await peekReader.cancel().catch(() => undefined);
+          peekReader.releaseLock();
+        }
+        const normalized = snippet.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+        if (
+          /\b(?:bandwidth (?:limit )?exceeded|could not get dispatch for image|quota exceeded|exceeded your image viewing limits|daily limit exceeded|too many requests|rate limited|opening pages too fast|excessive (?:request rate|pageloads)|ip address has been (?:temporarily )?banned|temporarily banned (?:for|due to))\b/i.test(
+            normalized,
+          )
+        ) {
+          const clause =
+            /\bban\s+expires\s+in\s+([^.!?\n;]{1,120})/i.exec(normalized)?.[1] ??
+            /\bexpires\s+in\s+([^.!?\n;]{1,120})/i.exec(normalized)?.[1];
+          let retryAfterMs: number | undefined;
+          if (clause) {
+            let totalMs = 0;
+            let matched = false;
+            for (const part of clause.matchAll(
+              /(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?)\b/gi,
+            )) {
+              const amount = Number(part[1]);
+              if (!Number.isSafeInteger(amount) || amount < 0) continue;
+              const unit = part[2].toLowerCase();
+              if (unit.startsWith("day")) totalMs += amount * 86_400_000;
+              else if (unit.startsWith("h")) totalMs += amount * 3_600_000;
+              else if (unit.startsWith("m")) totalMs += amount * 60_000;
+              else if (unit.startsWith("s")) totalMs += amount * 1_000;
+              matched = true;
+            }
+            if (matched && totalMs > 0 && Number.isSafeInteger(totalMs)) {
+              retryAfterMs = totalMs;
+            }
+          }
+          retryAfterMs ??= parseRetryHeader();
+          return {
+            ok: true,
+            status: 429,
+            text: "",
+            ...(retryAfterMs ? { retryAfterMs } : {}),
+          };
+        }
+      } else {
+        await response.body?.cancel().catch(() => undefined);
+      }
+      const retryAfterMs =
+        response.status === 429 || response.status === 509
+          ? parseRetryHeader()
+          : undefined;
+      return {
+        ok: true,
+        status: response.status,
+        text: "",
+        ...(retryAfterMs ? { retryAfterMs } : {}),
+      };
     }
     const declaredLength = response.headers.get("content-length");
     if (
@@ -202,24 +331,29 @@ async function injectDocumentCheck(
   tabId: number,
   source: GallerySource,
 ): Promise<EhentaiReaderTab | undefined> {
+  let injection: chrome.scripting.InjectionResult<TabCheckResult> | undefined;
   try {
-    const [injection] = await chrome.scripting.executeScript({
+    [injection] = await chrome.scripting.executeScript({
       target: { tabId, frameIds: [0] },
       func: checkEhentaiGalleryDocument,
       args: ["https://e-hentai.org", new URL(source.url).pathname],
       world: "ISOLATED",
     });
-    if (
-      (injection?.result as TabCheckResult | undefined)?.ok !== true ||
-      typeof injection.documentId !== "string" ||
-      !injection.documentId
-    ) {
-      return undefined;
-    }
-    return { tabId, documentId: injection.documentId };
   } catch {
     return undefined;
   }
+  const result = injection?.result as TabCheckResult | undefined;
+  if (result && !result.ok && result.rateLimited) {
+    throw gallerySiteError("gallery_rate_limited", result.retryAfterMs);
+  }
+  if (
+    result?.ok !== true ||
+    typeof injection?.documentId !== "string" ||
+    !injection.documentId
+  ) {
+    return undefined;
+  }
+  return { tabId, documentId: injection.documentId };
 }
 
 async function findExistingTab(source: GallerySource): Promise<{
@@ -258,7 +392,11 @@ async function findExistingTab(source: GallerySource): Promise<{
 
 async function reopenGalleryTab(
   source: GallerySource,
+  signal?: AbortSignal,
 ): Promise<EhentaiReaderTab | undefined> {
+  if (signal?.aborted) return undefined;
+  await waitForEhentaiRequestSlot(signal);
+  if (signal?.aborted) return undefined;
   let tabId: number;
   try {
     const tab = await chrome.tabs.create({ url: source.url, active: false });
@@ -270,6 +408,7 @@ async function reopenGalleryTab(
 
   const deadline = Date.now() + REOPEN_TIMEOUT_MS;
   while (Date.now() < deadline) {
+    if (signal?.aborted) return undefined;
     let tab: chrome.tabs.Tab;
     try {
       tab = await chrome.tabs.get(tabId);
@@ -293,8 +432,21 @@ async function reopenGalleryTab(
         return undefined;
       }
     }
-    if (tab.status === "complete" && tab.url === source.url)
-      return injectDocumentCheck(tabId, source);
+    if (tab.status === "complete" && tab.url === source.url) {
+      try {
+        return await injectDocumentCheck(tabId, source);
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "gallery_rate_limited"
+        ) {
+          await chrome.tabs.remove?.(tabId).catch(() => undefined);
+          throw error;
+        }
+        return undefined;
+      }
+    }
     await new Promise((resolve) => setTimeout(resolve, REOPEN_POLL_MS));
   }
   return undefined;
@@ -303,12 +455,13 @@ async function reopenGalleryTab(
 export async function findEhentaiReaderTab(
   sourceUrl: string,
   reopen = false,
+  signal?: AbortSignal,
 ): Promise<EhentaiReaderTab | undefined> {
   const source = canonicalSource(sourceUrl);
   if (!source) return undefined;
   const existing = await findExistingTab(source);
   if (existing.found) return existing.value;
-  return reopen ? reopenGalleryTab(source) : undefined;
+  return reopen ? reopenGalleryTab(source, signal) : undefined;
 }
 
 function requestFailure(error: unknown): Error {
@@ -385,7 +538,7 @@ export function createEhentaiTabHttp(
       if ([401, 403, 404, 410].includes(result.status))
         throw gallerySiteError("gallery_reader_tab_unavailable");
       if (result.status === 429 || result.status === 509)
-        throw gallerySiteError("gallery_rate_limited");
+        throw gallerySiteError("gallery_rate_limited", result.retryAfterMs);
       if (result.status < 200 || result.status >= 300)
         throw gallerySiteError("gallery_request_failed");
       return result.text;

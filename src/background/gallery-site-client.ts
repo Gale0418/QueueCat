@@ -35,8 +35,11 @@ export function createGallerySiteClient(
   const hitomi = createHitomiClient(fetcher);
   const http = createGalleryHttp(fetcher, readGelbooruCredentials);
   const readerTabs = new Map<string, EhentaiReaderTab>();
-  async function connectEhentaiReaderTab(sourceUrl: string): Promise<void> {
-    const tab = await findEhentaiReaderTab(sourceUrl, true);
+  async function connectEhentaiReaderTab(
+    sourceUrl: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const tab = await findEhentaiReaderTab(sourceUrl, true, signal);
     if (!tab) throw gallerySiteError("gallery_reader_tab_required");
     readerTabs.set(sourceUrl, tab);
   }
@@ -50,7 +53,7 @@ export function createGallerySiteClient(
         signal?.throwIfAborted();
         let tab = readerTabs.get(source.url);
         if (!tab) {
-          await connectEhentaiReaderTab(source.url);
+          await connectEhentaiReaderTab(source.url, signal);
           tab = readerTabs.get(source.url)!;
         }
         try {
@@ -60,7 +63,7 @@ export function createGallerySiteClient(
             throw error;
           readerTabs.delete(source.url);
           signal?.throwIfAborted();
-          await connectEhentaiReaderTab(source.url);
+          await connectEhentaiReaderTab(source.url, signal);
           return createEhentaiTabHttp(source, readerTabs.get(source.url)!, signal).text(url, init);
         }
       },

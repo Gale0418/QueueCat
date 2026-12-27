@@ -10,6 +10,7 @@ import { previewUrls } from "../src/shared/urls";
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("gallery source URLs", () => {
@@ -173,13 +174,248 @@ describe("gallery metadata transport", () => {
     ).rejects.toMatchObject({ code: "gallery_rate_limited" });
   });
 
-  it("shares E-Hentai's 400 ms HTML request spacing with the reader-tab transport", async () => {
-    vi.resetModules();
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2100-01-01T00:00:00Z"));
-    const { createGalleryHttp: createFreshGalleryHttp } = await import(
+  it("parses E-Hentai ban durations and Retry-After headers", async () => {
+    const { parseEhentaiBanDurationMs, parseRetryAfterMs } = await import(
       "../src/background/gallery-site-http"
     );
+    expect(
+      parseEhentaiBanDurationMs(
+        "This IP address has been temporarily banned due to an excessive request rate. The ban expires in 3 hours and 27 minutes",
+      ),
+    ).toBe((3 * 60 + 27) * 60_000);
+    expect(
+      parseEhentaiBanDurationMs(
+        "The ban expires in 1 day, 2 hours and 15 minutes.",
+      ),
+    ).toBe(((24 + 2) * 60 + 15) * 60_000);
+    expect(parseEhentaiBanDurationMs("The ban expires in 45 seconds")).toBe(
+      45_000,
+    );
+    expect(parseEhentaiBanDurationMs("Normal gallery title")).toBeUndefined();
+    expect(parseRetryAfterMs("120")).toBe(120_000);
+    expect(
+      parseRetryAfterMs("Sat, 19 Dec 2026 03:20:00 GMT", Date.parse("Sat, 19 Dec 2026 03:10:00 GMT")),
+    ).toBe(600_000);
+  });
+
+  it("applies random jitter and AIMD backoff with gradual recovery", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    const {
+      EH_READER_MAX_INTERVAL_MS: maxMs,
+      EH_READER_RECOVERY_STEP_MS: stepMs,
+      EH_READER_RECOVERY_SUCCESS_BATCH: batch,
+      EH_READER_REQUEST_INTERVAL_MS: baseMs,
+      getEhentaiPacingState,
+      recordEhentaiRateLimit,
+      recordEhentaiSuccess,
+      restoreEhentaiPacingState,
+      waitForEhentaiRequestSlot: waitForSlot,
+    } = await import("../src/background/gallery-site-http");
+
+    expect(getEhentaiPacingState()).toEqual({
+      intervalMs: baseMs,
+      successStreak: 0,
+    });
+    expect(recordEhentaiRateLimit()).toEqual({
+      intervalMs: baseMs * 2,
+      successStreak: 0,
+    });
+    expect(recordEhentaiRateLimit()).toEqual({
+      intervalMs: maxMs,
+      successStreak: 0,
+    });
+    expect(recordEhentaiRateLimit().intervalMs).toBe(maxMs);
+
+    restoreEhentaiPacingState({ intervalMs: baseMs * 2, successStreak: batch - 1 });
+    expect(recordEhentaiSuccess()).toEqual({
+      intervalMs: baseMs * 2 - stepMs,
+      successStreak: 0,
+    });
+    for (let i = 0; i < batch * 12; i++) recordEhentaiSuccess();
+    expect(getEhentaiPacingState()).toEqual({
+      intervalMs: baseMs,
+      successStreak: 0,
+    });
+
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    await waitForSlot();
+    let secondReady = false;
+    const second = waitForSlot().then(() => {
+      secondReady = true;
+    });
+    await vi.advanceTimersByTimeAsync(baseMs + 249);
+    expect(secondReady).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await second;
+    expect(secondReady).toBe(true);
+  });
+
+  it("classifies E-Hentai HTTP 403/503 IP-ban responses as gallery_rate_limited", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const {
+      createGalleryHttp: createFreshGalleryHttp,
+      EH_READER_REQUEST_INTERVAL_MS: intervalMs,
+    } = await import("../src/background/gallery-site-http");
+    const banBody =
+      "This IP address has been temporarily banned due to an excessive request rate. The ban expires in 3 hours and 27 minutes";
+    const expectedBanMs = (3 * 60 + 27) * 60_000;
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(banBody, { status: 403 }))
+      .mockResolvedValueOnce(new Response(banBody, { status: 503 }))
+      .mockResolvedValueOnce(new Response("Forbidden", { status: 403 }));
+    const http = createFreshGalleryHttp(fetcher);
+    const url = "https://e-hentai.org/g/42/0123456789/";
+    await expect(http.text(url)).rejects.toMatchObject({
+      code: "gallery_rate_limited",
+      retryAfterMs: expectedBanMs,
+    });
+    const second = http.text(url);
+    const secondExpectation = expect(second).rejects.toMatchObject({
+      code: "gallery_rate_limited",
+      retryAfterMs: expectedBanMs,
+    });
+    await vi.advanceTimersByTimeAsync(intervalMs);
+    await secondExpectation;
+    const third = http.text(url);
+    const thirdExpectation = expect(third).rejects.toMatchObject({
+      code: "gallery_access_required",
+    });
+    await vi.advanceTimersByTimeAsync(intervalMs);
+    await thirdExpectation;
+  });
+
+  it("detects E-Hentai IP ban in reopened tab, closes the temporary tab, and throws gallery_rate_limited", async () => {
+    vi.resetModules();
+    const { findEhentaiReaderTab } = await import("../src/background/ehentai-tab");
+    const url = "https://e-hentai.org/g/42/0123456789/";
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const executeScript = vi.fn().mockImplementation(async (options) => {
+      // Execute the serialized function body in isolation just like chrome.scripting.executeScript.
+      const serialized = new Function(
+        "location",
+        "document",
+        `return (${options.func.toString()})(...arguments[2]);`,
+      );
+      const parsed = new URL(url);
+      const result = serialized(
+        {
+          origin: parsed.origin,
+          pathname: parsed.pathname,
+          search: parsed.search,
+          hash: parsed.hash,
+        },
+        {
+          querySelector: () => null,
+          body: {
+            innerText:
+              "This IP address has been temporarily banned due to an excessive request rate. The ban expires in 3 hours and 27 minutes",
+          },
+          documentElement: { textContent: "" },
+        },
+        options.args,
+      );
+      return [{ result, documentId: "doc-ban" }];
+    });
+    vi.stubGlobal("chrome", {
+      tabs: {
+        query: vi.fn().mockResolvedValue([]),
+        create: vi.fn().mockResolvedValue({ id: 91, status: "complete", url }),
+        get: vi.fn().mockResolvedValue({ id: 91, status: "complete", url }),
+        remove,
+      },
+      scripting: { executeScript },
+    });
+    await expect(findEhentaiReaderTab(url, true)).rejects.toMatchObject({
+      code: "gallery_rate_limited",
+      retryAfterMs: (3 * 60 + 27) * 60_000,
+    });
+    expect(remove).toHaveBeenCalledWith(91);
+  });
+
+  it("detects E-Hentai IP ban in an existing tab without closing the user's tab", async () => {
+    vi.resetModules();
+    const { findEhentaiReaderTab } = await import("../src/background/ehentai-tab");
+    const url = "https://e-hentai.org/g/42/0123456789/";
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const create = vi.fn();
+    vi.stubGlobal("chrome", {
+      tabs: {
+        query: vi.fn().mockResolvedValue([{ id: 55, url }]),
+        create,
+        remove,
+      },
+      scripting: {
+        executeScript: vi.fn().mockResolvedValue([
+          { result: { ok: false, rateLimited: true }, documentId: "doc-open" },
+        ]),
+      },
+    });
+    await expect(findEhentaiReaderTab(url, true)).rejects.toMatchObject({
+      code: "gallery_rate_limited",
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("classifies HTTP 403 IP-ban responses inside fetchEhentaiDocument as gallery_rate_limited", async () => {
+    vi.resetModules();
+    const { createEhentaiTabHttp: createFreshEhentaiTabHttp } = await import(
+      "../src/background/ehentai-tab"
+    );
+    const source = {
+      site: "ehentai" as const,
+      id: "42",
+      url: "https://e-hentai.org/g/42/0123456789/",
+    };
+    const executeScript = vi.fn().mockImplementation(async (options) => {
+      const serialized = new Function(
+        "location",
+        "document",
+        "fetch",
+        `return (${options.func.toString()})(...arguments[3]);`,
+      );
+      const parsed = new URL(source.url);
+      const result = await serialized(
+        {
+          origin: parsed.origin,
+          pathname: parsed.pathname,
+          search: parsed.search,
+          hash: parsed.hash,
+        },
+        { querySelector: () => null },
+        async () =>
+          new Response(
+            "This IP address has been temporarily banned due to an excessive request rate.",
+            { status: 403 },
+          ),
+        options.args,
+      );
+      return [{ result }];
+    });
+    vi.stubGlobal("chrome", { scripting: { executeScript } });
+    const readerHttp = createFreshEhentaiTabHttp(source, {
+      tabId: 7,
+      documentId: "reader-document",
+    });
+    await expect(
+      readerHttp.text("https://e-hentai.org/s/0123456789/42-1"),
+    ).rejects.toMatchObject({ code: "gallery_rate_limited" });
+  });
+
+  it("shares E-Hentai's 2000 ms HTML request spacing with the reader-tab transport", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.setSystemTime(new Date("2100-01-01T00:00:00Z"));
+    const {
+      createGalleryHttp: createFreshGalleryHttp,
+      EH_READER_REQUEST_INTERVAL_MS: intervalMs,
+    } = await import("../src/background/gallery-site-http");
+    expect(intervalMs).toBe(2_000);
     const { createEhentaiTabHttp: createFreshEhentaiTabHttp } = await import(
       "../src/background/ehentai-tab"
     );
@@ -205,7 +441,7 @@ describe("gallery metadata transport", () => {
     const pending = readerHttp.text(source.url);
     // A system clock correction must not change the already reserved interval.
     vi.setSystemTime(new Date("2000-01-01T00:00:00Z"));
-    await vi.advanceTimersByTimeAsync(399);
+    await vi.advanceTimersByTimeAsync(intervalMs - 1);
     expect(executeScript).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     await expect(pending).resolves.toBe("<html></html>");
@@ -214,6 +450,7 @@ describe("gallery metadata transport", () => {
 
   it("rechecks delayed throttle timers before admitting each request", async () => {
     vi.resetModules();
+    vi.spyOn(Math, "random").mockReturnValue(0);
     let now = 0;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
     const timers: Array<{
@@ -247,9 +484,10 @@ describe("gallery metadata transport", () => {
     );
 
     try {
-      const { waitForEhentaiRequestSlot: waitForSlot } = await import(
-        "../src/background/gallery-site-http"
-      );
+      const {
+        waitForEhentaiRequestSlot: waitForSlot,
+        EH_READER_REQUEST_INTERVAL_MS: intervalMs,
+      } = await import("../src/background/gallery-site-http");
       await waitForSlot();
       let secondAdmitted = false;
       let thirdAdmitted = false;
@@ -259,10 +497,10 @@ describe("gallery metadata transport", () => {
       const third = waitForSlot().then(() => {
         thirdAdmitted = true;
       });
-      expect(timers.map((timer) => timer.delay)).toEqual([400, 400]);
+      expect(timers.map((timer) => timer.delay)).toEqual([intervalMs, intervalMs]);
 
-      // Model a suspended worker where both 400 ms timers wake at t=2,000 ms.
-      now = 2_000;
+      // Model a suspended worker where both timers wake late together.
+      now = intervalMs * 5;
       timers[0].fired = true;
       timers[0].callback();
       timers[1].fired = true;
@@ -272,9 +510,9 @@ describe("gallery metadata transport", () => {
       expect(secondAdmitted).toBe(true);
       expect(thirdAdmitted).toBe(false);
       const pending = timers.filter((timer) => !timer.cleared && !timer.fired);
-      expect(pending.map((timer) => timer.delay)).toEqual([400]);
+      expect(pending.map((timer) => timer.delay)).toEqual([intervalMs]);
 
-      now += 400;
+      now += intervalMs;
       pending[0].fired = true;
       pending[0].callback();
       await Promise.all([second, third]);
@@ -287,10 +525,12 @@ describe("gallery metadata transport", () => {
   it("keeps a cancelled reader-tab request from executing after the shared wait", async () => {
     vi.resetModules();
     vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
     vi.setSystemTime(new Date("2200-01-01T00:00:00Z"));
-    const { createGalleryHttp: createFreshGalleryHttp } = await import(
-      "../src/background/gallery-site-http"
-    );
+    const {
+      createGalleryHttp: createFreshGalleryHttp,
+      EH_READER_REQUEST_INTERVAL_MS: intervalMs,
+    } = await import("../src/background/gallery-site-http");
     const { createEhentaiTabHttp: createFreshEhentaiTabHttp } = await import(
       "../src/background/ehentai-tab"
     );
@@ -323,7 +563,7 @@ describe("gallery metadata transport", () => {
       source,
       { tabId: 7, documentId: "reader-document" },
     ).text(source.url);
-    await vi.advanceTimersByTimeAsync(399);
+    await vi.advanceTimersByTimeAsync(intervalMs - 1);
     expect(executeScript).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     await expect(followup).resolves.toBe("<html></html>");

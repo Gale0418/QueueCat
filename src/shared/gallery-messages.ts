@@ -26,6 +26,7 @@ const reasonKeys: Record<string, Parameters<typeof galleryCopy>[0]> = {
   gallery_reader_tab_required: "readerTabRequired",
   gallery_reader_tab_unavailable: "readerTabUnavailable",
   gallery_rate_limited: "rateLimited",
+  gallery_rate_limited_waiting: "rateLimitedWaiting",
   gallery_unsupported_media: "unsupportedMedia",
   gallery_manual_archive: "manualArchive",
   gallery_archive_failed: "requestFailed",

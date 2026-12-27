@@ -1,5 +1,14 @@
 import type { ExtractionGroup, QueueItem } from "./types";
 
+/** Rebuild per render. A later extraction for the same item supersedes the older record. */
+export function latestExtractions(groups?: ExtractionGroup[] | null) {
+  const latest = new Map<string, ExtractionGroup>();
+  for (const group of groups ?? []) {
+    for (const id of group.itemIds) latest.set(id, group);
+  }
+  return latest;
+}
+
 /** Group only explicitly selected links, never neighboring files on disk. */
 export function planExtractions(
   items: QueueItem[],
@@ -27,17 +36,18 @@ export function planExtractions(
       index: number,
       first = 1;
     if (part) {
-      key = `${part[1]}.part.rar`;
+      // A literal "x.part.rar" is a separate archive, not part zero of x.part01.rar.
+      key = "parts:" + part[1];
       index = Number(part[2]);
     } else if (split) {
       key = `split:${split[1]}`;
       index = Number(split[2]);
     } else if (legacy) {
-      key = `${legacy[1]}.rar`;
+      key = "archive:" + legacy[1] + ".rar";
       index = Number(legacy[2]) + 1;
       first = 0;
     } else if (/\.(rar|zip|7z)$/i.test(name)) {
-      key = name;
+      key = "archive:" + name;
       index = 0;
       first = 0;
     } else throw new Error("invalid_archive");

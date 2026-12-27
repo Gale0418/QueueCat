@@ -8,6 +8,7 @@ import type {
 import { STORAGE_KEY, initialState } from "../shared/types";
 import { isAutomaticRetryCandidate } from "../shared/automatic-retry";
 import { previewUrls } from "../shared/urls";
+import { latestExtractions } from "../shared/extraction";
 import { canRetryEhentaiReaderInTab } from "../shared/ehentai-reader-retry";
 import { parseGallerySource } from "../shared/gallery-sources";
 import { activeQueueItems, queueLane, type QueueLane } from "../shared/queue-lanes";
@@ -335,6 +336,9 @@ function toast(message: string, tone: "info" | "success" = "info") {
 }
 function meter(item: QueueItem) {
   if (item.gallery) {
+    if (item.status === "waiting") {
+      return `<div class="progress-line gallery-progress gallery-wait"><span class="wait-clock-meta"><span class="wait-clock-label">${e(t("網站倒數"))}</span><span class="wait-clock-progress">${e(galleryPageProgress(item))}</span></span><time data-until="${item.waitUntil || 0}">${countdown(item.waitUntil)}</time></div>`;
+    }
     const percent = galleryPercent(item);
     const pct = percent === undefined ? 0 : Math.max(0, Math.min(100, percent));
     return `<div class="progress-line gallery-progress"><span class="progress-track" data-indeterminate="${percent === undefined}" data-paused="${Boolean(item.downloadPaused)}" style="--pct:${pct}%"><progress ${percent === undefined ? "" : `value="${percent}"`} max="100" aria-label="${e(`${gc("album")}: ${galleryPageProgress(item)}`)}"></progress></span><span>${e(galleryPageProgress(item))}${percent === undefined ? "" : ` · ${percent.toFixed(1)}%`}</span></div>`;
@@ -357,12 +361,7 @@ const pendingDownloadMatch = (item?: QueueItem) =>
   item?.reason === "Chrome 已有同名下載，請確認是否為同一筆；不會重新下載。";
 const statusText = (item: QueueItem) =>
   pendingDownloadMatch(item) ? t("待核對下載") : labels[item.status];
-const extractionFor = (itemId?: string) =>
-  itemId
-    ? [...(state.extractions || [])]
-        .reverse()
-        .find((group) => group.itemIds.includes(itemId))
-    : undefined;
+let extractionsByItem = latestExtractions();
 const extractionErrorKeys = {
   helper_unavailable: "helperMissing",
   engine_unavailable: "engineMissing",
@@ -446,7 +445,7 @@ function currentItemHtml(item: QueueItem, external = false) {
   const next = !external && state.items.find(
     (i) => i.status === "queued" && queueLane(i) === lane && i.id !== item.id,
   );
-  const group = extractionFor(item.id);
+  const group = extractionsByItem.get(item.id);
   const displayTitle = item.gallery?.title || item.title || item.sourceUrl;
   const ehArchive = !!item.ehArchive;
   const transfer =
@@ -486,9 +485,9 @@ function rowHtml(
   firstQueued?: string,
   lastQueued?: string,
 ): string {
-  const active =
-    isExecuting ||
-    ["queued", "extracting"].includes(extractionFor(item.id)?.status || "");
+  const group = extractionsByItem.get(item.id);
+  const extracting = group?.status === "queued" || group?.status === "extracting";
+  const active = isExecuting || extracting;
   const removableGalleryBlock =
     !!item.gallery &&
     item.status === "blocked" &&
@@ -499,7 +498,7 @@ function rowHtml(
     (!item.ehArchive ||
       (item.downloadId === undefined &&
         ["verification", "blocked"].includes(item.status))) &&
-    !["queued", "extracting"].includes(extractionFor(item.id)?.status || "");
+    !extracting;
   const readerTabRetryable = canRetryEhentaiReaderInTab(item);
   const retryable =
     readerTabRetryable ||
@@ -510,7 +509,6 @@ function rowHtml(
       item.action?.kind !== "download" &&
       item.downloadId === undefined) ||
     (item.status === "blocked" && item.reason === "gallery_rate_limited");
-  const group = extractionFor(item.id);
   const removeLabel =
     group && group.status !== "complete"
       ? xc("removeCancelsExtraction")
@@ -540,7 +538,7 @@ function detailsHtml(item?: QueueItem) {
     minute: "2-digit",
     second: "2-digit",
   });
-  const group = extractionFor(item.id);
+  const group = extractionsByItem.get(item.id);
   const displayTitle = item.gallery?.title || item.title || "等待網站提供檔名";
   const ehArchive = !!item.ehArchive;
   const manualArchive = item.reason === "gallery_manual_archive";
@@ -586,6 +584,7 @@ function detailsHtml(item?: QueueItem) {
   }</ol>`;
 }
 function render() {
+  extractionsByItem = latestExtractions(state.extractions);
   const languageChanged = setMessageLanguage(state.settings.language);
   document.documentElement.lang = messageLanguage();
   document.title =
@@ -698,7 +697,7 @@ function render() {
     active &&
     !active.ehArchive &&
     !active.gallery &&
-    !["queued", "extracting"].includes(extractionFor(active.id)?.status || "")
+    !["queued", "extracting"].includes(extractionsByItem.get(active.id)?.status || "")
       ? `<button data-action="remove" data-item="${active.id}" class="quiet" title="${e(t("只移除 QueueCat 紀錄，Chrome 下載會繼續。"))}">${icon("trash")}${e(t("移除紀錄"))}</button>`
       : "";
   html(
@@ -743,11 +742,11 @@ function render() {
       (i) => !["failed", "blocked", "complete"].includes(i.status),
     ),
     attention = state.items.filter(
-      (i) => isAttention(i) || extractionFor(i.id)?.status === "failed",
+      (i) => isAttention(i) || extractionsByItem.get(i.id)?.status === "failed",
     ),
     completed = state.items.filter(
       (i) =>
-        i.status === "complete" && extractionFor(i.id)?.status !== "failed",
+        i.status === "complete" && extractionsByItem.get(i.id)?.status !== "failed",
     );
   document.querySelector("#popup-summary")!.textContent = state.items.length
     ? `排隊 ${queue.length} · 完成 ${completed.length} · 待處理 ${attention.length}`

@@ -968,6 +968,11 @@ body[data-running="true"] .status-indicator .small-dot::after {
   flex-wrap: wrap;
 }
 
+.companion-actions button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .mascot {
   position: absolute;
   right: 0;
@@ -1439,6 +1444,26 @@ body:not(.popup)[data-empty="true"] .page-footer {
   border-radius: 12px;
   background: color-mix(in srgb, var(--amber-soft) 72%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--amber) 22%, transparent);
+}
+
+.current-lane[data-status="waiting"] .progress-line.gallery-wait {
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.wait-clock-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.wait-clock-progress {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--current-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .current-lane[data-status="waiting"] .wait-clock-label {
@@ -3167,6 +3192,7 @@ body.popup.toolbar-popup,
 }
 
 .popup .companion-text {
+  width: 100%;
   max-width: calc(100% - 122px);
 }
 
@@ -3178,6 +3204,8 @@ body.popup.toolbar-popup,
 
 .popup .companion-text p {
   display: block;
+  width: fit-content;
+  max-width: 100%;
   padding: 5px 9px;
   font-size: 13px;
   line-height: 1.55;
@@ -3200,7 +3228,7 @@ body.popup.toolbar-popup,
   margin-top: 11px;
   gap: 7px;
   position: relative;
-  max-width: calc(100% - 88px);
+  max-width: 100%;
 }
 
 .popup .companion-actions button {
@@ -3208,6 +3236,8 @@ body.popup.toolbar-popup,
   min-height: 36px;
   padding: 7px 11px;
   gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .popup .companion-actions button.quiet {

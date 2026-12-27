@@ -163,6 +163,23 @@ describe("E-Hentai 訪客閱讀頁", () => {
     await expect(
       resolveEhentaiReaderImage(source, thirdPage, placeholder.http),
     ).rejects.toMatchObject({ code: "gallery_rate_limited" });
+
+    const ipBanText =
+      "This IP address has been temporarily banned due to an excessive request rate. This probably means you are using automated mirroring/harvesting software or share the IP address with someone who does. The ban expires in 3 hours and 27 minutes";
+    const ipBanned = httpFixture({
+      [source.url]: ipBanText,
+      [thirdPage]: ipBanText,
+    });
+    const expectedBanMs = (3 * 60 + 27) * 60_000;
+    await expect(loadEhentaiReader(source, ipBanned.http)).rejects.toMatchObject(
+      { code: "gallery_rate_limited", retryAfterMs: expectedBanMs },
+    );
+    await expect(
+      resolveEhentaiReaderImage(source, thirdPage, ipBanned.http),
+    ).rejects.toMatchObject({
+      code: "gallery_rate_limited",
+      retryAfterMs: expectedBanMs,
+    });
   });
 
   it("辨識站方內容警告並停下，不開啟警告頁的任何連結", async () => {

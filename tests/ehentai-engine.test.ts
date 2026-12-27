@@ -496,4 +496,167 @@ describe("E-Hentai 訪客閱讀圖", () => {
     ]);
     expect(cleanup).not.toHaveBeenCalled();
   });
+
+  it("清單階段遇到 IP 暫時封鎖時立刻暫停 E-Hentai 佇列，不自動重試也不碰下一本", async () => {
+    const f = fixture();
+    const load = vi.fn(async () => {
+      throw Object.assign(new Error("gallery_rate_limited"), {
+        code: "gallery_rate_limited",
+      });
+    });
+    f.ports.gallery = { load, imageUrl: vi.fn(), ehentaiImageRoute: vi.fn() };
+    await f.engine.command({
+      kind: "add",
+      urls: [firstUrl, secondUrl],
+      ehentaiMode: "reader",
+      ehentaiBrowserFallback: true,
+    });
+    await f.engine.command({ kind: "start" });
+    await vi.waitFor(() => {
+      expect(f.state.items[0].status).toBe("failed");
+      expect(f.state.items[0].reason).toBe("gallery_rate_limited");
+      expect(f.state.running).toBe(false);
+    });
+    expect(f.state.pausedLanes).toContain("ehentai");
+    expect(f.state.items[0].autoRetried).toBeUndefined();
+    expect(f.state.items[0].gallery?.readerTab).toBeUndefined();
+    expect(f.state.items[1].status).toBe("queued");
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("有明確解封時間時自動進 waiting 倒數、加緩衝並降速，時間到從下一頁接續", async () => {
+    const f = fixture();
+    const alarms: Array<{ name: string; when?: number }> = [];
+    f.ports.alarms.create = (name, info) => {
+      alarms.push({ name, when: info.when });
+    };
+    const manifest: GalleryManifest = {
+      id: "42",
+      title: "可冷卻續抓圖庫",
+      images: ["a", "b"].map((hex, index) => ({
+        hash: hex.repeat(64),
+        name: `ev01_0${index + 1}.png`,
+        source: `https://e-hentai.org/s/${hex.repeat(10)}/42-${index + 1}`,
+      })),
+    };
+    const banDurationMs = (3 * 60 + 27) * 60_000;
+    const bufferMs = 3 * 60_000;
+    const route = vi
+      .fn()
+      .mockResolvedValueOnce({ url: "https://test.reader.hath.network/h/a/b/ev01.webp" })
+      .mockRejectedValueOnce(
+        Object.assign(new Error("gallery_rate_limited"), {
+          code: "gallery_rate_limited",
+          retryAfterMs: banDurationMs,
+        }),
+      )
+      .mockResolvedValueOnce({ url: "https://test.reader.hath.network/h/a/b/ev02.webp" });
+    const stagePage = vi
+      .fn<NonNullable<NonNullable<EnginePorts["gallery"]>["archive"]>["stagePage"]>()
+      .mockResolvedValueOnce({ staged: 1, bytes: 123 })
+      .mockResolvedValueOnce({ staged: 2, bytes: 246 });
+    const pack = vi.fn(() => new Promise<never>(() => {}));
+    const load = vi.fn(async () => manifest);
+    const applyPacing = vi.fn();
+    let pacingInterval = 2_000;
+    let pacingStreak = 0;
+    f.ports.gallery = {
+      load,
+      imageUrl: vi.fn(),
+      ehentaiImageRoute: route,
+      pacing: {
+        apply: applyPacing,
+        onRateLimit: () => {
+          pacingInterval = Math.min(8_000, pacingInterval * 2);
+          pacingStreak = 0;
+          return { intervalMs: pacingInterval, successStreak: pacingStreak };
+        },
+        onSuccess: () => {
+          if (pacingInterval > 2_000) pacingStreak += 1;
+          return { intervalMs: pacingInterval, successStreak: pacingStreak };
+        },
+      },
+      archive: { stagePage, pack, cleanup: vi.fn() },
+    };
+
+    const startTime = f.ports.now();
+    await f.engine.command({ kind: "add", urls: [firstUrl, secondUrl], ehentaiMode: "reader" });
+    await f.engine.command({ kind: "start" });
+    await vi.waitFor(() => {
+      expect(f.state.items[0].status).toBe("waiting");
+      expect(f.state.items[0].reason).toBe("gallery_rate_limited_waiting");
+    });
+
+    const expectedWaitUntil = startTime + banDurationMs + bufferMs;
+    expect(f.state.running).toBe(true);
+    expect(f.state.pausedLanes).toBeUndefined();
+    expect(f.state.items[0].waitUntil).toBe(expectedWaitUntil);
+    expect(f.state.items[0].gallery?.archive).toMatchObject({ staged: 1, bytes: 123 });
+    expect(f.state.ehPacing).toEqual({
+      intervalMs: 4_000,
+      successStreak: 0,
+      consecutiveBans: 1,
+    });
+    expect(alarms.at(-1)?.when).toBe(expectedWaitUntil);
+    expect(f.state.items[1].status).toBe("queued");
+
+    // Alarm firing early must not touch E-Hentai before waitUntil.
+    f.setNow(expectedWaitUntil - 60_000);
+    await f.engine.onAlarm();
+    expect(f.state.items[0].status).toBe("waiting");
+    expect(route).toHaveBeenCalledTimes(2);
+
+    // Once waitUntil arrives, resume directly at page 2 without re-reading the listing.
+    f.setNow(expectedWaitUntil);
+    await f.engine.onAlarm();
+    await vi.waitFor(() => expect(pack).toHaveBeenCalledOnce());
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(stagePage.mock.calls.map(([input]) => input.index)).toEqual([0, 1]);
+    expect(f.state.ehPacing).toEqual({
+      intervalMs: 4_000,
+      successStreak: 1,
+      consecutiveBans: 0,
+    });
+    expect(applyPacing).toHaveBeenCalledWith({
+      intervalMs: 4_000,
+      successStreak: 0,
+      consecutiveBans: 1,
+    });
+  });
+
+  it("連續封鎖超過上限或冷卻超過 24 小時改為暫停佇列等待人工處理", async () => {
+    const f = fixture();
+    const shortBan = () =>
+      Object.assign(new Error("gallery_rate_limited"), {
+        code: "gallery_rate_limited",
+        retryAfterMs: 60_000,
+      });
+    const load = vi.fn(async () => {
+      throw shortBan();
+    });
+    f.ports.gallery = { load, imageUrl: vi.fn(), ehentaiImageRoute: vi.fn() };
+    await f.engine.command({ kind: "add", urls: [firstUrl], ehentaiMode: "reader" });
+    await f.engine.command({ kind: "start" });
+
+    // 1st ban -> waiting
+    await vi.waitFor(() => expect(f.state.items[0].status).toBe("waiting"));
+    expect(f.state.ehPacing?.consecutiveBans).toBe(1);
+
+    // 2nd consecutive ban -> still waiting
+    f.setNow(f.state.items[0].waitUntil!);
+    await f.engine.onAlarm();
+    await vi.waitFor(() => expect(f.state.ehPacing?.consecutiveBans).toBe(2));
+    expect(f.state.items[0].status).toBe("waiting");
+
+    // 3rd consecutive ban without progress -> stop auto-wait and pause lane
+    f.setNow(f.state.items[0].waitUntil!);
+    await f.engine.onAlarm();
+    await vi.waitFor(() => {
+      expect(f.state.items[0].status).toBe("failed");
+      expect(f.state.items[0].reason).toBe("gallery_rate_limited");
+      expect(f.state.running).toBe(false);
+    });
+    expect(f.state.pausedLanes).toContain("ehentai");
+    expect(load).toHaveBeenCalledTimes(3);
+  });
 });

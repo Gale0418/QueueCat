@@ -376,3 +376,46 @@ it("cleans completed passwords durably and backs off cleanup if the helper disap
   await new QueueEngine(f.ports).onAlarm();
   expect(f.state.pendingSecretDeletes).toHaveLength(0);
 });
+
+it("clearing completed rows preserves every unfinished group's inputs, in order, across reloads", async () => {
+  const statuses = ["waiting", "queued", "extracting", "failed", "complete"] as const;
+  for (let mask = 0; mask < 32; mask++) {
+    const seed = initialState();
+    seed.items = Array.from({length:5}, (_, i) => item("volume" + i + ".rar", i));
+    for (const [i, file] of seed.items.entries()) {
+      if (mask & (1 << i)) file.status = "complete";
+    }
+    seed.extractions = statuses.map((status, i) => ({
+      id: "group" + i, status, itemIds: [seed.items[i].id],
+      secretId: i % 2 || i === 4 ? "shared" : "key" + i,
+    }));
+    const expected = seed.items.filter((file) => file.status !== "complete" ||
+      seed.extractions!.some((g) => g.status !== "complete" && g.itemIds.includes(file.id)));
+    const kept = seed.extractions.filter((g) => expected.some((file) => g.itemIds.includes(file.id)));
+    const f = fixture(seed);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await new QueueEngine(f.ports).command({kind:"clear-complete"});
+      expect(f.state.items.map((file) => file.id)).toEqual(expected.map((file) => file.id));
+      expect(f.state.extractions?.map((g) => g.id)).toEqual(kept.map((g) => g.id));
+      expect(f.requests.some((r) => r.op === "forget-secret" && r.id === "shared")).toBe(false);
+    }
+  }
+});
+
+it("a replacement batch touching any active extraction is rejected before native calls", async () => {
+  for (const status of ["waiting", "queued", "extracting"] as const) {
+    const seed = initialState();
+    seed.items = [item("one.zip",1), item("two.zip",2), item("three.zip",3)];
+    seed.extractions = [
+      {id:"old", status:"failed", itemIds:[seed.items[0].id]},
+      {id:"busy", status, itemIds:[seed.items[2].id]},
+    ];
+    const f = fixture(seed);
+    await expect(new QueueEngine(f.ports).command({
+      kind:"add", urls:seed.items.map((file) => file.sourceUrl),
+      extraction:{password:"synthetic-only"},
+    })).rejects.toThrow("invalid_archive");
+    expect(f.requests).toEqual([]);
+    expect(f.state.extractions).toEqual(seed.extractions);
+  }
+});
