@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "1.0",
+  "artifactType": "completion-passport",
+  "taskId": "QC-T20",
+  "taskDigest": "c89f9dc5a6770a8e33eca4fbfb45d3eb7f103bbfca9283383b4b7ef129fdbf48",
+  "status": "current",
+  "verification": {
+    "result": "pass",
+    "evidenceRefs": [
+      "MissionCenter/acceptance-20261228.md",
+      "MissionCenter/smoke-tests.md"
+    ]
+  },
+  "findings": []
+}

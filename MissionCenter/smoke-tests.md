@@ -36,3 +36,7 @@ QC-T3/T4/T6 2026-10-18 02:42：6檔57項、type/build、17檔hash與5張alpha圖
 2026-10-18 QC-T8：`npm test` 11檔91項PASS；`npm run build`含型別、17資源及五張alpha、根目錄同步、ZIP完整性PASS。`node tests/browser/run.mjs --playwright-module <已驗證本機模組> --browser-cache <隔離Chromium快取> --openssl <本機openssl>` 新profile/loopback正式MV3 23檢查PASS、pageErrors=[]、profile已回收；報告 final-acceptance-20261018/isolated-browser-report.json。未操作個人Chrome，未驗真實站點/native toolbar popup/讀屏器；discarded-tab+lifecycle組合保持unknown。
 
 2026-10-18 QC-T8/T9 最終修復：新增等待恢復future/expired/missing與preview URL root/entries/subdir回歸；future receiver不可用在舊碼明確FAIL，修後PASS。全套12檔97項、型別/build/ZIP PASS；修後正式MV3隔離23檢查PASS（isolated-browser-final-report.json）。CodeRabbit2次完成：92檔3issues皆fixed、6檔0issues。ZIP7463091bytes SHA256=d62ae88652d1f06566b818d792e71b8974a4d4c0d77a5ae16d9086ce4d737bff。
+
+## 2026-12-28　QC-T1 至 QC-T39、QC-E1 至 QC-E8
+
+[12/28 驗收紀錄](acceptance-20261228.md)。預期型別、安裝包、回歸及隔離瀏覽器檢查通過，重開後不重抓已暫存頁。實測 TypeScript／UI 442、Rust 22、隔離瀏覽器 23＋9＋13 項通過。另跑 gallery.mjs --restart-paused 共 10 項通過，含 1 項新增檢查。命令、交付依據及限制見上方連結。

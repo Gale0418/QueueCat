@@ -224,6 +224,87 @@ async function savedPackingState() {
 }
 
 describe("gallery ZIP engine", () => {
+  it("retry recognizes a ZIP that finished in Chrome without packing it again", async () => {
+    const seed = await savedZipIntent();
+    const item = seed.items[0];
+    item.status = "blocked";
+    item.downloadId = 19;
+    const f = fixture(seed, { downloads: [{
+      id: 19, url: item.action!.expectedUrl!, state: "complete", byExtensionId: "queuecat-test",
+      bytesReceived: 200, totalBytes: 200, paused: false, canResume: false,
+    }] });
+    const result = await f.engine.command({ kind: "retry", id: item.id });
+    expect(result.items[0]).toMatchObject({ status: "complete", gallery: { lastDownloadId: 19 } });
+    expect(f.packs).toBe(0);
+    expect(f.downloadCalls).toHaveLength(0);
+  });
+
+  it.each([
+    ["gallery_request_failed", "gallery_metadata_changed"],
+    ["gallery_content_warning", "gallery_content_warning"],
+    ["gallery_rate_limited", "gallery_rate_limited"],
+  ])("keeps a failed recheck blocked after %s", async (code, reason) => {
+    const seed = await savedPackingState();
+    seed.running = false;
+    const item = seed.items[0];
+    item.status = "blocked";
+    item.reason = "gallery_metadata_changed";
+    const f = fixture(seed, { load: async () => { throw Object.assign(new Error(code), { code }); } });
+    await f.engine.command({ kind: "recheck", id: item.id });
+    await waitFor(() => !!f.state?.items[0].events.length, "recheck failure");
+    const saved = f.state!.items[0];
+    expect(saved).toMatchObject({ status: "blocked", reason });
+    expect(saved.events.at(-1)?.message).toBe(code);
+    expect(saved.gallery?.archive?.staged).toBe(2);
+    expect(f.state!.pausedLanes?.includes("hitomi") ?? false).toBe(code === "gallery_rate_limited");
+    expect(f.downloadCalls).toHaveLength(0);
+  });
+
+  it("deduplicates manual rechecks and keeps a paused queue paused on success", async () => {
+    const seed = await savedPackingState();
+    seed.running = false;
+    const item = seed.items[0];
+    item.status = "blocked";
+    item.gallery = { id: "123", output: "zip", completed: 0 };
+    const pending = deferred<GalleryManifest>();
+    const load = vi.fn(() => pending.promise);
+    const f = fixture(seed, { load });
+    await f.engine.command({ kind: "recheck", id: item.id });
+    await f.engine.command({ kind: "recheck", id: item.id });
+    expect(load).toHaveBeenCalledTimes(1);
+    pending.resolve(manifests["123"]);
+    await waitFor(() => f.state?.items[0].status === "queued", "recheck result");
+    expect(f.state!.running).toBe(false);
+    expect(f.state!.items[0].gallery?.images).toHaveLength(2);
+    expect(f.stageCalls).toHaveLength(0);
+  });
+
+  it("keeps the writer responsive and aborts a blocked gallery recheck on pause", async () => {
+    const seed = await savedPackingState();
+    const item = seed.items[0];
+    item.status = "blocked";
+    const pending = deferred<GalleryManifest>();
+    const f = fixture(seed);
+    let signal: AbortSignal | undefined;
+    f.ports.gallery!.load = async (_id, _url, abort) => {
+      signal = abort;
+      return pending.promise;
+    };
+    const check = f.engine.command({ kind: "recheck", id: item.id });
+    try {
+      await waitFor(() => !!signal, "cancellable recheck");
+      const paused = await f.engine.command({ kind: "pause" });
+      expect(paused.running).toBe(false);
+      expect(signal!.aborted).toBe(true);
+    } finally {
+      pending.resolve(manifests["123"]);
+      await check;
+    }
+    await f.engine.handleRequest({ type: "QC_GET" });
+    expect(f.state!.items[0].status).toBe("blocked");
+    expect(f.packs).toBe(0);
+  });
+
   it("honors a pause requested while the manifest load is pending", async () => {
     let releaseManifest!: (value: GalleryManifest) => void;
     let manifestStarted!: () => void;

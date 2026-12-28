@@ -1,0 +1,259 @@
+[
+  {
+    "suite": "browser-acceptance",
+    "run": "2026-12-28T11-55-18-079Z",
+    "browser": "151.0.7922.34",
+    "profileRemoved": true,
+    "pageErrors": [],
+    "checks": [
+      {
+        "name": "system default and three-language UI acceptance",
+        "status": "pass",
+        "ms": 7104
+      },
+      {
+        "name": "bulk URL preview and add do not start queue",
+        "status": "pass",
+        "ms": 928
+      },
+      {
+        "name": "actual content script reads countdown, then two native POST steps",
+        "status": "pass",
+        "ms": 2694
+      },
+      {
+        "name": "only first real Chrome download runs; popup shows live progress",
+        "status": "pass",
+        "ms": 484
+      },
+      {
+        "name": "keyboard focus survives selection and progress updates",
+        "status": "pass",
+        "ms": 1235
+      },
+      {
+        "name": "worker termination wakes and reattaches original download ID",
+        "status": "pass",
+        "ms": 81
+      },
+      {
+        "name": "pause stops next item but current Chrome download completes",
+        "status": "pass",
+        "ms": 499
+      },
+      {
+        "name": "fixture verification holds and resumes once user completes it",
+        "status": "pass",
+        "ms": 31722
+      },
+      {
+        "name": "real Downloads API timestamp equality is measured",
+        "status": "pass",
+        "ms": 21
+      },
+      {
+        "name": "persisted handoff recovers a download at the exact timestamp boundary",
+        "status": "pass",
+        "ms": 168
+      },
+      {
+        "name": "existing page-started Katfile transfer prevents another download",
+        "status": "pass",
+        "ms": 2276
+      },
+      {
+        "name": "missing file stays in attention and next item completes after safety gap",
+        "status": "pass",
+        "ms": 31129
+      },
+      {
+        "name": "unknown download size shows bytes without a fabricated percentage",
+        "status": "pass",
+        "ms": 1470
+      },
+      {
+        "name": "unknown handoff survives restart blocked without another transfer",
+        "status": "pass",
+        "ms": 104
+      },
+      {
+        "name": "unknown page stops after grace period without starting a download",
+        "status": "pass",
+        "ms": 15082
+      },
+      {
+        "name": "closing owned work tab blocks and never redownloads",
+        "status": "pass",
+        "ms": 129
+      },
+      {
+        "name": "isolated full browser restart preserves paused queue and settings",
+        "status": "pass",
+        "ms": 2213
+      },
+      {
+        "name": "same-file alias redirect completes using production content actions",
+        "status": "pass",
+        "ms": 919
+      },
+      {
+        "name": "popup keeps vertical scrolling without horizontal overflow",
+        "status": "pass",
+        "ms": 671
+      },
+      {
+        "name": "narrow manager renders light and dark themes without horizontal overflow",
+        "status": "pass",
+        "ms": 930
+      },
+      {
+        "name": "refined popup keeps actions visible and routes uncertain handoff to recheck",
+        "status": "pass",
+        "ms": 654
+      },
+      {
+        "name": "brand message and private-data-free introduction remain clear on desktop and narrow screens",
+        "status": "pass",
+        "ms": 5440
+      },
+      {
+        "name": "quick keys add and reorder with honest cat feedback and safe Escape",
+        "status": "pass",
+        "ms": 997
+      }
+    ]
+  },
+  {
+    "suite": "ehentai-browser",
+    "run": "2026-12-28T11-52-15-509Z",
+    "browser": "151.0.7922.34",
+    "profileRemoved": true,
+    "pageErrors": [],
+    "checks": [
+      {
+        "name": "loopback tag page exposes the contract .itg .glink gallery anchors",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "popup reads the active tag page and adds selected works through QC_COMMAND add",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "start opens the official URL for the active gid and token and waits for a user download",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "same-name ZIP from a different archiver gid and token is not adopted",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "correct Original ZIP is adopted by its gid and token, with exact ZIP bytes and entry names",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "queue advances in order and opens the next gid/token only after the first ZIP completes",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "origin-only referrer is not adopted automatically and waits for explicit reconciliation",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "manager lists the origin-only ZIP and explicitly adopts the selected Chrome download",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "manager defaults to reader ZIP and detects duplicates per mode",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "Chrome downloaded the reader-built ZIP with MIME-derived extensions and original basenames",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "manager re-pasting a failed E-Hentai URL requeues the same item using its open tab",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "manager-pasted reader automatically uses the same gallery tab and recovers when it closes mid-download",
+        "status": "pass",
+        "ms": null
+      },
+      {
+        "name": "AIR content warning is blocked without consent and releases the queue to the next item",
+        "status": "pass",
+        "ms": null
+      }
+    ]
+  },
+  {
+    "suite": "gallery-browser",
+    "run": "2026-12-28T11-51-58-321Z",
+    "browser": "151.0.7922.34",
+    "profileRemoved": true,
+    "pageErrors": [],
+    "checks": [
+      {
+        "name": "fresh interface does not advertise the optional provider",
+        "status": "pass",
+        "ms": 9
+      },
+      {
+        "name": "single Hitomi URL adds one Gallery queue item through the manager UI",
+        "status": "pass",
+        "ms": 887
+      },
+      {
+        "name": "three language layouts have no horizontal overflow at a narrow viewport",
+        "status": "pass",
+        "ms": 1092
+      },
+      {
+        "name": "first page is staged while second page is fetched offscreen without blocking state reads",
+        "status": "pass",
+        "ms": 1230
+      },
+      {
+        "name": "Zerochan lane completes its ZIP while Hitomi remains held at the second-image gate",
+        "status": "pass",
+        "ms": 1747
+      },
+      {
+        "name": "pausing during staging commits the current page but starts no later page or pack",
+        "status": "pass",
+        "ms": 332
+      },
+      {
+        "name": "full restart preserves two staged pages and paused state",
+        "status": "pass",
+        "ms": 2565
+      },
+      {
+        "name": "one real Chrome ZIP download contains the fixture pages in order with matching bytes and CRC",
+        "status": "pass",
+        "ms": 29
+      },
+      {
+        "name": "background reconciliation preserves completed gallery and does not request images again",
+        "status": "pass",
+        "ms": 63
+      },
+      {
+        "name": "completed ZIP releases private staging and download resources",
+        "status": "pass",
+        "ms": 11
+      }
+    ]
+  }
+]

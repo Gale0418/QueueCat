@@ -26,6 +26,7 @@ const { values } = parseArgs({
     "browser-cache": {
       type: "string",
     },
+    "restart-paused": { type: "boolean", default: false },
     "browser-executable": { type: "string" },
     extension: {
       type: "string",
@@ -356,51 +357,54 @@ try {
     fixtureServer.listen(443, "127.0.0.1", resolve);
   });
 
-  console.log("Launching owned isolated Chromium profile...");
-  context = await chromium.launchPersistentContext(profile, {
-    channel: "chromium",
-    executablePath: values["browser-executable"],
-    headless: false,
-    acceptDownloads: true,
-    downloadsPath: downloadsDir,
-    locale: "zh-TW",
-    viewport: { width: 1280, height: 900 },
-    ignoreHTTPSErrors: true,
-    args: [
-      `--disable-extensions-except=${extension}`,
-      `--load-extension=${extension}`,
-      "--host-resolver-rules=MAP * 127.0.0.1",
-      "--no-proxy-server",
-      "--disable-background-networking",
-      "--ignore-certificate-errors",
-      "--window-position=-32000,-32000",
-    ],
-  });
-  context.on("page", (page) =>
-    page.on("pageerror", (error) => report.pageErrors.push(error.message)),
-  );
-  context.on("console", (message) => {
-    if (message.type() === "error") {
-      (report.consoleErrors ??= []).push(message.text());
-    }
-  });
-  worker =
-    context.serviceWorkers()[0] ||
-    (await context.waitForEvent("serviceworker", { timeout: 20_000 }));
-  extensionOrigin = worker.url().split("/").slice(0, 3).join("/");
-  const extensionId = await worker.evaluate(() => chrome.runtime.id);
-  report.extensionId = extensionId;
-  report.browserVersion = context.browser()?.version();
-  manager = await context.newPage();
-  const cdp = await context.newCDPSession(manager);
-  await cdp.send("Browser.setDownloadBehavior", {
-    behavior: "allow",
-    downloadPath: downloadsDir,
-    eventsEnabled: true,
-  });
-  await cdp.detach();
-  await manager.goto(`${extensionOrigin}/manager.html#add`);
-  await manager.locator("#url-input").waitFor({ state: "visible" });
+  async function launchProfile() {
+    console.log("Launching owned isolated Chromium profile...");
+    context = await chromium.launchPersistentContext(profile, {
+      channel: "chromium",
+      executablePath: values["browser-executable"],
+      headless: false,
+      acceptDownloads: true,
+      downloadsPath: downloadsDir,
+      locale: "zh-TW",
+      viewport: { width: 1280, height: 900 },
+      ignoreHTTPSErrors: true,
+      args: [
+        `--disable-extensions-except=${extension}`,
+        `--load-extension=${extension}`,
+        "--host-resolver-rules=MAP * 127.0.0.1",
+        "--no-proxy-server",
+        "--disable-background-networking",
+        "--ignore-certificate-errors",
+        "--window-position=-32000,-32000",
+      ],
+    });
+    context.on("page", (page) =>
+      page.on("pageerror", (error) => report.pageErrors.push(error.message)),
+    );
+    context.on("console", (message) => {
+      if (message.type() === "error") {
+        (report.consoleErrors ??= []).push(message.text());
+      }
+    });
+    worker =
+      context.serviceWorkers()[0] ||
+      (await context.waitForEvent("serviceworker", { timeout: 20_000 }));
+    extensionOrigin = worker.url().split("/").slice(0, 3).join("/");
+    const extensionId = await worker.evaluate(() => chrome.runtime.id);
+    report.extensionId = extensionId;
+    report.browserVersion = context.browser()?.version();
+    manager = await context.newPage();
+    const cdp = await context.newCDPSession(manager);
+    await cdp.send("Browser.setDownloadBehavior", {
+      behavior: "allow",
+      downloadPath: downloadsDir,
+      eventsEnabled: true,
+    });
+    await cdp.detach();
+    await manager.goto(`${extensionOrigin}/manager.html#add`);
+    await manager.locator("#url-input").waitFor({ state: "visible" });
+  }
+  await launchProfile();
   await record(
     "fresh interface does not advertise the optional provider",
     async () => {
@@ -772,6 +776,25 @@ try {
       };
     },
   );
+
+  if (values["restart-paused"]) {
+    await record("full restart preserves two staged pages and paused state", async () => {
+      const previous = activeGallery(await state());
+      const id = report.extensionId;
+      await context.close();
+      await launchProfile();
+      assert.equal(report.extensionId, id);
+      await manager.goto(`${extensionOrigin}/manager.html`);
+      const restored = await state();
+      const item = activeGallery(restored);
+      assert.equal(restored.running, false);
+      assert.equal(item.id, previous.id);
+      assert.equal(item.status, "queued");
+      assert.equal(item.gallery.archive?.staged, 2);
+      assert.deepEqual(report.imageRequests.map((r) => r.hash), hashes.slice(0, 2));
+      return { sameItem: true, staged: 2, paused: true };
+    });
+  }
 
   await manager.locator('#hero-actions [data-action="start"]').click();
   const completeState = await eventually(

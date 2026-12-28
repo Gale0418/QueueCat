@@ -188,6 +188,7 @@ async function fetchText(
   url: string,
   limit: number,
   errorCode: HitomiClientErrorCode,
+  signal?: AbortSignal,
 ): Promise<string> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -208,7 +209,7 @@ async function fetchText(
   try {
     const request = (async () => {
       const response = await fetcher(url, {
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
         redirect: "error",
         credentials: "omit",
         cache: "no-store",
@@ -279,7 +280,7 @@ function shardNumber(hash: string): number {
 }
 
 export function createHitomiClient(fetcher: typeof fetch = fetch): {
-  load(id: string): Promise<GalleryManifest>;
+  load(id: string, signal?: AbortSignal): Promise<GalleryManifest>;
   imageUrl(image: GalleryImage): Promise<string>;
 } {
   let cachedRouting: CachedRouting | undefined;
@@ -300,7 +301,7 @@ export function createHitomiClient(fetcher: typeof fetch = fetch): {
   }
 
   return {
-    async load(id: string): Promise<GalleryManifest> {
+    async load(id: string, signal?: AbortSignal): Promise<GalleryManifest> {
       cachedRouting = undefined;
       const normalizedId = normalizedGalleryId(id);
       const source = await fetchText(
@@ -308,6 +309,7 @@ export function createHitomiClient(fetcher: typeof fetch = fetch): {
         METADATA_URL(normalizedId),
         METADATA_MAX_BYTES,
         "gallery_invalid_metadata",
+        signal,
       );
       return parseMetadata(source, normalizedId);
     },

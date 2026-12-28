@@ -169,7 +169,10 @@ function Install-QueueCatNativeHelper {
     $commitRegistry = {
         $registryState.touched = $true
         if (-not $registryExisted) {
-            New-Item -Path $registryPath | Out-Null
+            # Create missing ancestors without replacing an existing host or its siblings.
+            $parentKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Google\Chrome\NativeMessagingHosts')
+            $parentKey.Dispose()
+            New-Item -Path $registryPath -ErrorAction Stop | Out-Null
             $registryState.created = $true
         }
         Set-Item -LiteralPath $registryPath -Value $manifestPath

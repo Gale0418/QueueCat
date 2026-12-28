@@ -12,7 +12,11 @@ artifacts/
 /manager.html
 /assets/
 /icons/
-/output/
+/output/*
+!/output/mission-center-passports/
+/output/mission-center-passports/*
+!/output/mission-center-passports/QC-T*.json
+!/output/mission-center-passports/QC-E*.json
 /releases/
 /MissionCenter/antigravity-runtime-review.json
 /native/target/

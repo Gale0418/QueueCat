@@ -576,8 +576,10 @@ try {
   report.status = "fail";
   report.error = (error.stack || String(error)).replaceAll(password, "[REDACTED]");
   if (context && manager && !manager.isClosed()) {
-    report.failureState = await manager
-      .evaluate(() => chrome.runtime.sendMessage({ type: "QC_GET" }))
+    report.failureState = await bounded(
+      manager.evaluate(() => chrome.runtime.sendMessage({ type: "QC_GET" })),
+      "failure state QC_GET",
+    )
       .then((reply) => reply?.state)
       .catch(() => undefined);
   }

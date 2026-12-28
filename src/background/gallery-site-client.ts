@@ -45,7 +45,10 @@ export function createGallerySiteClient(
   }
   function readerHttp(source: GallerySource, useTab?: true, signal?: AbortSignal): GalleryHttp {
     if (!useTab) {
-      return { ...http, text: (url, init) => http.text(url, { ...init, signal }) };
+      return {
+        text: (url, init) => http.text(url, { ...init, signal: signal ?? init?.signal }),
+        json: (url, init) => http.json(url, { ...init, signal: signal ?? init?.signal }),
+      };
     }
     return {
       ...http,
@@ -81,18 +84,18 @@ export function createGallerySiteClient(
   }
   return {
     async load(id: string, sourceUrl?: string, signal?: AbortSignal, useTab?: true): Promise<GalleryManifest> {
-      if (!sourceUrl) return hitomi.load(id);
+      if (!sourceUrl) return hitomi.load(id, signal);
       const source = parseGallerySource(sourceUrl);
       if (!source || source.id !== id)
         throw gallerySiteError("gallery_invalid_metadata");
-      if (source.site === "hitomi") return hitomi.load(id);
+      if (source.site === "hitomi") return hitomi.load(id, signal);
       if (source.site === "nhentai")
         throw gallerySiteError("gallery_invalid_metadata");
 
       const manifest =
         source.site === "ehentai"
           ? await loadEhentaiReader(source, readerHttp(source, useTab, signal))
-          : await adapters[source.site].load(source, http).then(({ title, pages }) => ({
+          : await adapters[source.site].load(source, readerHttp(source, undefined, signal)).then(({ title, pages }) => ({
               title,
               pages: pages.map((url, index) => {
                 if (!isGalleryMediaUrl(source.site, url))

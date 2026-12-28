@@ -2,16 +2,12 @@
 # Progress
 
 - Project: QueueCat
-- Objective: 大量匯入效能、屬性測試與原始碼交付
-- Current status: 0/39 tasks
-- Milestone: Next slice
-- Progress bar: [----------] 0%
+- Objective: 排隊喵已投入日常使用，使用者回報成功下載數千本
+- Current status: 39/39 tasks
+- Milestone: 2026-12-28 交付驗收完成。管理頁已完成 1,931 筆，排隊與待處理均為 0。CodeRabbit 審查 150 檔、複審 8 檔。
+- Progress bar: [##########] 100%
 - Active tasks:
-  - QC-T1 讀取指定檔案頁並辨識冷卻 (Review)
-  - QC-T2 正式下載連結與交接驗證 (Review)
-  - QC-T3 持久化、串行、外部下載等待、防重交接 (Review)
-  - QC-T4 彈窗、管理頁、網址預覽、設定 (Review)
-  - QC-T5 五張透明靜態角色圖片 (Review)
+  - None
 - Blocked by:
   - None
 - Next update: Re-run sync after any task or smoke-test change.

@@ -748,13 +748,14 @@ export class QueueEngine {
     controller: AbortController,
     allowReaderTab?: true,
     readerTab?: true,
+    mode: "start" | "recheck" = "start",
   ): Promise<void> {
     const gallery = this.p.gallery!;
     let result: ManifestResult;
     let usedTab = readerTab;
     const load = () => {
-      if (site === "hitomi") return gallery.load(galleryId);
-      if (site !== "ehentai") return gallery.load(galleryId, url);
+      if (site === "hitomi") return gallery.load(galleryId, undefined, controller.signal);
+      if (site !== "ehentai") return gallery.load(galleryId, url, controller.signal);
       return usedTab
         ? gallery.load(galleryId, url, controller.signal, usedTab)
         : gallery.load(galleryId, url, controller.signal);
@@ -772,10 +773,42 @@ export class QueueEngine {
       result = { error };
     }
     await this.serial(async () => {
-      this.galleryPreparations.delete(id);
+      if (this.manifestRequests.get(id) !== controller) return;
+      if (mode === "start") this.galleryPreparations.delete(id);
       this.manifestRequests.delete(id);
       const s = await this.load();
       const item = s.items.find((candidate) => candidate.id === id);
+      if (mode === "recheck") {
+        // Leave the original block intact until the read succeeds. A late
+        // result must not overwrite a retry, removal, or handoff.
+        if (controller.signal.aborted || !item?.gallery || item.status !== "blocked" ||
+            item.downloadId !== undefined || item.action?.kind === "download") return;
+        if ("error" in result) {
+          // A failed manual read must not turn a block into an automatic retry.
+          const code = this.galleryArchiveFailureCode(result.error);
+          if (code === "gallery_rate_limited") {
+            this.pauseLane(s, queueLane(item));
+            this.deactivate(s, item);
+            item.reason = code;
+          } else if (code === "gallery_content_warning" ||
+                     code === "gallery_reader_tab_required" ||
+                     code === "gallery_reader_tab_unavailable") {
+            item.reason = code;
+          }
+          this.event(item, code);
+          await this.save(s);
+          await this.arm(s);
+          return;
+        }
+        if (usedTab) item.gallery.readerTab = true;
+        if (!(await this.refreshGalleryManifest(s, item, result))) return;
+        this.requeueDownload(s, item);
+        this.event(item, "已重新核對");
+        await this.save(s);
+        if (this.galleryArchiveControlCurrent(s)) await this.pump(s);
+        else await this.arm(s);
+        return;
+      }
       if (!item || !this.isActive(s, item) || item.status !== "preparing") return;
       if ("error" in result && this.galleryArchiveFailureCode(result.error) === "gallery_rate_limited") {
         await this.handleGalleryRateLimit(s, item, result.error);
@@ -1889,6 +1922,7 @@ export class QueueEngine {
     });
   }
   command(command: Command): Promise<AppState> {
+    const requestedPauseEpoch = this.pauseEpoch;
     const galleryControl = command.kind === "pause" || command.kind === "start";
     if (command.kind === "pause") {
       this.pauseEpoch++;
@@ -1899,10 +1933,10 @@ export class QueueEngine {
       : this.galleryControlRequested;
     return this.serial(() => {
       if (galleryControl) this.galleryControlApplied = controlGeneration;
-      return this.doCommand(command);
+      return this.doCommand(command, requestedPauseEpoch);
     });
   }
-  private async doCommand(c: Command): Promise<AppState> {
+  private async doCommand(c: Command, requestedPauseEpoch: number): Promise<AppState> {
     let s = await this.load();
     switch (c.kind) {
       case "add": {
@@ -2252,8 +2286,11 @@ export class QueueEngine {
             throw new Error(
               "Chrome 找不到原下載紀錄，結果仍未知；請先人工核對，不會重新下載",
             );
-          if (item.ehArchive && d.state === "complete" && !isTerminal(item.status)) {
-            await this.syncDownload(s, item);
+          if (d.state === "complete") {
+            // An interrupted transfer may have finished in Chrome since our last snapshot.
+            if (item.status === "failed") item.status = "blocked";
+            if (item.gallery) await this.syncGalleryDownload(s, item);
+            else await this.syncDownload(s, item);
             return structuredClone(await this.load());
           }
           if (
@@ -2295,20 +2332,31 @@ export class QueueEngine {
           await this.arm(await this.load());
           return structuredClone(await this.load());
         }
+        if (item.gallery && item.downloadId === undefined && item.action?.kind !== "download") {
+          const source = parseGallerySource(item.sourceUrl);
+          if (source && source.id === item.gallery.id && source.site !== "nhentai" && this.p.gallery) {
+            if (requestedPauseEpoch !== this.pauseEpoch) return structuredClone(s);
+            const pending = this.manifestRequests.get(item.id);
+            if (!pending || pending.signal.aborted) {
+              const controller = new AbortController();
+              this.manifestRequests.set(item.id, controller);
+              void this.prepareGalleryManifest(
+                item.id, item.gallery.id, source.site, source.url, controller,
+                item.gallery.allowReaderTab, item.gallery.readerTab, "recheck",
+              );
+            }
+            return structuredClone(s);
+          }
+        }
         item.reason = undefined;
         if (item.gallery && item.downloadId !== undefined)
           await this.syncGalleryDownload(s, item);
         else if (item.gallery && item.action?.kind === "download")
           await this.recoverGalleryHandoff(s, item);
         else if (item.gallery) {
-          item.status = "preparing";
-          await this.save(s);
-          if (await this.refreshGalleryManifest(s, item)) {
-            item.status = "queued";
-            item.reason = undefined;
-            this.deactivate(s, item);
-            await this.save(s);
-          }
+          // Invalid, manual-only, or unavailable sources cannot start a request.
+          await this.refreshGalleryManifest(s, item, { error: new Error("gallery_request_failed") });
+          return structuredClone(await this.load());
         } else if (item.downloadId !== undefined)
           await this.syncDownload(s, item);
         else if (item.action?.kind === "download")
@@ -2579,6 +2627,7 @@ export class QueueEngine {
     return structuredClone(await this.load());
   }
   private requeueDownload(s: AppState, item: QueueItem): void {
+    this.manifestRequests.get(item.id)?.abort();
     if (item.reason === "gallery_rate_limited") {
       s.pausedLanes = s.pausedLanes?.filter((lane) => lane !== queueLane(item));
       if (queueLane(item) === "ehentai" && s.ehPacing?.consecutiveBans) {

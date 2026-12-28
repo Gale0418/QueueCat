@@ -201,6 +201,18 @@ describe("舊 cloud 來源的持久化遷移", () => {
     ];
     return s;
   }
+  it.each(["blocked", "failed"] as const)("retry reconciles a finished %s download without starting over", async (status) => {
+    const state = seed(com, status);
+    state.items[0].downloadId = 77;
+    const f = fixture(state);
+    f.downloads.push({
+      id: 77, url: "https://katfile.com/get/file", state: "complete",
+      bytesReceived: 120, totalBytes: 120, paused: false, canResume: false,
+    });
+    const result = await f.engine.command({ kind: "retry", id: "legacy" });
+    expect(result.items[0]).toMatchObject({ status: "complete", downloadId: 77 });
+    expect(f.created).toHaveLength(0);
+  });
   function seedWithFullItem(sourceUrl: string, status: ItemStatus): AppState {
     const s = seed(sourceUrl, status);
     Object.assign(s.items[0], {

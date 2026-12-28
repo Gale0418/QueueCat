@@ -2,7 +2,7 @@
 # Project
 
 - Project: QueueCat
-- Goal: 大量匯入效能、屬性測試與原始碼交付
+- Goal: 排隊喵已投入日常使用，使用者回報成功下載數千本
 - Cycle: Unassigned
 - Labels: mission-center
 - Activity log:

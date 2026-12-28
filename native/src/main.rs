@@ -599,7 +599,9 @@ fn valid_volume_set(paths: &[PathBuf]) -> bool {
         .all(|(i, (_, g, index))| g == group && *index == i + 1)
 }
 fn volume_index(name: &str) -> usize {
-    volume_info(name).map(|(_, index)| index).unwrap_or(0)
+    volume_info(&name.to_ascii_lowercase())
+        .map(|(_, index)| index)
+        .unwrap_or(0)
 }
 fn volume_number(s: &str) -> Option<usize> {
     if s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()) {
@@ -1168,7 +1170,7 @@ fn mark_worker_failure(r: &Path, id: &str, code: &str) {
 fn run_extraction(r: &Path, job: &Job) -> Result<PathBuf, &'static str> {
     let seven = seven_zip_path(r).ok_or("seven-zip-unavailable")?;
     let source = validate_archive_paths(&job.paths).map_err(|_| "source-changed")?;
-    let _source_guards = lock_sources(&source).map_err(|_| "source-changed")?;
+    let source_guards = lock_sources(&source).map_err(|_| "source-changed")?;
     if fingerprints(&source).map_err(|_| "source-changed")? != job.source_fingerprints {
         return Err("source-changed");
     }
@@ -1180,11 +1182,10 @@ fn run_extraction(r: &Path, job: &Job) -> Result<PathBuf, &'static str> {
     let pass = String::from_utf8(password).map_err(|_| "secret-invalid")?;
     let original_archive = source.first().ok_or("source-changed")?;
     let parent = original_archive.parent().ok_or("source-changed")?;
-    let input_stage = create_input_stage(parent, &source)?;
-    let _input_cleanup = DirectoryCleanup(input_stage.clone());
+    let input_stage = create_input_stage(parent, &source, source_guards)?;
     let staged_paths: Vec<PathBuf> = source
         .iter()
-        .map(|p| input_stage.join(p.file_name().unwrap()))
+        .map(|p| input_stage.directory.0.join(p.file_name().unwrap()))
         .collect();
     if fingerprints(&source).map_err(|_| "source-changed")? != job.source_fingerprints {
         return Err("source-changed");
@@ -1314,7 +1315,18 @@ impl Drop for DirectoryCleanup {
     }
 }
 
-fn create_input_stage(parent: &Path, paths: &[PathBuf]) -> Result<PathBuf, &'static str> {
+// Rust drops fields in declaration order. Windows must close the read-only
+// source handles before deleting the hard links, including on partial failure.
+struct InputStage {
+    _source_guards: Vec<File>,
+    directory: DirectoryCleanup,
+}
+
+fn create_input_stage(
+    parent: &Path,
+    paths: &[PathBuf],
+    source_guards: Vec<File>,
+) -> Result<InputStage, &'static str> {
     let total_bytes = paths
         .iter()
         .try_fold(0u64, |sum, p| sum.checked_add(fs::metadata(p).ok()?.len()))
@@ -1334,34 +1346,26 @@ fn create_input_stage(parent: &Path, paths: &[PathBuf]) -> Result<PathBuf, &'sta
             Err(_) => return Err("input-stage-failed"),
         }
     }
-    let stage = stage.ok_or("input-stage-failed")?;
+    let stage = InputStage {
+        _source_guards: source_guards,
+        directory: DirectoryCleanup(stage.ok_or("input-stage-failed")?),
+    };
     for source in paths {
-        let meta = match fs::symlink_metadata(source) {
-            Ok(m) if m.is_file() && !m.file_type().is_symlink() && !is_reparse(&m) => m,
-            _ => {
-                let _ = fs::remove_dir_all(&stage);
-                return Err("source-changed");
-            }
-        };
-        let name = match source.file_name() {
-            Some(v) => v,
-            None => {
-                let _ = fs::remove_dir_all(&stage);
-                return Err("source-changed");
-            }
-        };
-        let dest = stage.join(name);
+        let meta = fs::symlink_metadata(source).map_err(|_| "source-changed")?;
+        if !meta.is_file() || meta.file_type().is_symlink() || is_reparse(&meta) {
+            return Err("source-changed");
+        }
+        let dest = stage
+            .directory
+            .0
+            .join(source.file_name().ok_or("source-changed")?);
         if fs::hard_link(source, &dest).is_err() {
             if available_space(parent)
                 .is_none_or(|free| free < meta.len().saturating_add(64 * 1024 * 1024))
             {
-                let _ = fs::remove_dir_all(&stage);
                 return Err("insufficient-space");
             }
-            if fs::copy(source, &dest).is_err() {
-                let _ = fs::remove_dir_all(&stage);
-                return Err("input-stage-failed");
-            }
+            fs::copy(source, &dest).map_err(|_| "input-stage-failed")?;
         }
     }
     Ok(stage)
@@ -1849,6 +1853,34 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn input_links_are_cleaned_after_success_and_partial_failure() {
+        let parent = env::temp_dir().join(format!("queuecat-stage-test-{}", std::process::id()));
+        fs::create_dir(&parent).unwrap();
+        let _cleanup = DirectoryCleanup(parent.clone());
+        let source = parent.join("book.zip");
+        fs::write(&source, b"original").unwrap();
+        let paths = std::slice::from_ref(&source);
+        let stage = create_input_stage(&parent, paths, lock_sources(paths).unwrap()).unwrap();
+        assert!(stage.directory.0.join("book.zip").is_file());
+        drop(stage);
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        let invalid = [source.clone(), parent.clone()];
+        assert!(matches!(
+            create_input_stage(&parent, &invalid, lock_sources(paths).unwrap()),
+            Err("source-changed")
+        ));
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+    }
+
+    #[test]
+    fn uppercase_volume_order_is_numeric() {
+        assert_eq!(volume_index("A.PART02.RAR"), 2);
+        assert_eq!(volume_index("A.7Z.001"), 1);
+        assert_eq!(volume_index("A.R00"), 2);
+    }
+
     #[test]
     fn volume_sets_are_contiguous_and_share_a_basename() {
         assert!(valid_volume_set(&[
